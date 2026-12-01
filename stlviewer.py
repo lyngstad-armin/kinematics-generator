@@ -44,8 +44,6 @@ import math
 from OCC.Core.gp import gp_Trsf
 from OCC.Core.TopLoc import TopLoc_Location
 
-path = r"C:\Users\Public\Documents\test_view_asm_strt.stp"
-
 ## Read Step Body
 def read_step_bodies(path):
     doc = TDocStd_Document("step-doc")
@@ -786,5 +784,12 @@ window.viewer.InitDriver()
 window.display = window.viewer._display
 sys.excepthook = handle_error
 window.display.register_select_callback(window.on_face_selected)
-window.load_step(path)
+
+# Debug load file
+if len(sys.argv) > 1:
+    try:
+        window.load_step(sys.argv[1])
+    except Exception as e:
+        window.log(f"Could not open {sys.argv[1]}: {e}")
+        
 app.exec_()
