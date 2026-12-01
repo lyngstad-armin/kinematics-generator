@@ -3,6 +3,7 @@ from OCC.Display.backend import load_backend
 load_backend("pyqt5")
 from OCC.Display.qtDisplay import qtViewer3d
 import sys
+import traceback
 
 # QT Imports
 from PyQt5.QtWidgets import QApplication, QMainWindow
@@ -240,15 +241,16 @@ class MainWindow(QMainWindow):
             self.log("The ground body can't have a motion link")
             return
         axis = self.axis_from_face(face, kind)
-        if self.aligned_axis(axis.Direction()) is None:
-            self.log("Only motion links along e1, e2 or e3 are supported for now")
-            return
         if axis is None:
             if kind == "revolute":
                 self.log("A revolute link needs a cylindrical face (hole or shaft)")
             else:
                 self.log("A prismatic link needs a cylindrical or flat face")
             return
+        if self.aligned_axis(axis.Direction()) is None:
+                    self.log("Only motion links along e1, e2 or e3 are supported for now")
+                    return
+        
         body.joint = Joint(kind, axis)
         self.rebuild_tree()
         self.log(f"{body.name}: {kind} link set")
@@ -311,6 +313,9 @@ class MainWindow(QMainWindow):
         if body.joint is not None:
             self.log(f"{body.name} has a motion link; removed, since ground can't move")
         body.joint = None
+        self.update_positions()
+        if self.slider_body is body:
+            self.select_for_slider(body)
         self.draw_joint_axis(body)
         self.rebuild_tree()
         frame = gp_Ax2(body.cog, gp_Dir(0,0,1), gp_Dir(1,0,0))
@@ -524,6 +529,9 @@ class MainWindow(QMainWindow):
         
         if self.pending_child is body:
             self.pending_child = None
+        if self.slider_body is body:
+            self.slider_body = None
+            self.joint_slider.setEnabled(False)
         
         ctx.UpdateCurrentViewer()
         self.display.View.Redraw()
@@ -541,10 +549,9 @@ class MainWindow(QMainWindow):
 
     ## STEP Loading sequence
     def load_step(self,path):
-        self.ground_body = None
-        self.display.EraseAll()
-        self.bodies = []
-        for name, shape in read_step_bodies(path):
+        parts = read_step_bodies(path)
+        self.clear_scene()
+        for name, shape in parts:
             body = Body(name or "Unnamed")
             body.shape = shape
             self.compute_properties(body)
@@ -559,7 +566,10 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(self, "Open Step file", "", "STEP files (*.step *.stp)")
         if not path:
             return
-        self.load_step(path)
+        try:
+            self.load_step(path)
+        except Exception as e:
+            self.log(f"Could not open {path}: {e}")
 
     ## STEP face selector
     def on_face_selected(self,shapes,*args):
@@ -727,6 +737,16 @@ class MainWindow(QMainWindow):
         self.rebuild_tree()
         self.log(f"{body.name}: motion link flipped")
 
+    ## Clear scene
+    def clear_scene(self):
+        self.display.Context.RemoveAll(False)
+        self.bodies = []
+        self.ground_body = None
+        self.ground_trihedron = None
+        self.pending_child = None
+        self.slider_body = None
+        self.joint_slider.setEnabled(False)
+
 class Body:
     def __init__(self,name):
         self.name = name
@@ -754,6 +774,9 @@ class Joint:
         else:
             self.min, self.max = -100.0, 100.0
 
+def handle_error(exc_type, exc, tb):
+    traceback.print_exception(exc_type, exc, tb)
+    window.log(f"Error: {exc}")
 
 
 app = QApplication(sys.argv)
@@ -761,6 +784,7 @@ window = MainWindow()
 window.show()
 window.viewer.InitDriver()
 window.display = window.viewer._display
+sys.excepthook = handle_error
 window.display.register_select_callback(window.on_face_selected)
 window.load_step(path)
 app.exec_()
