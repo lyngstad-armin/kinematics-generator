@@ -11,6 +11,7 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QMenu
 from PyQt5.QtWidgets import QFileDialog
 from PyQt5.QtCore import pyqtSignal
+from PyQt5.QtWidgets import QHeaderView
 
 ## Step Reader Import
 from OCC.Core.STEPCAFControl import STEPCAFControl_Reader
@@ -106,7 +107,10 @@ class MainWindow(QMainWindow):
 
         ## Define the tree
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Kinematic Tree"])
+        self.tree.setHeaderLabels(["Body", "Parent"])
+        header = self.tree.header()
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.tree.expandAll()
         self.tree.itemClicked.connect(self.on_tree_click)
 
@@ -117,11 +121,10 @@ class MainWindow(QMainWindow):
 
         ## Panel holding button
         panel = QWidget()
-        add_body = QPushButton("Add body")
-        add_body.clicked.connect(self.on_click_add_body)
+        pbutton = QPushButton("Placeholder button")
         layout = QVBoxLayout(panel)
         layout.addWidget(self.tree)
-        layout.addWidget(add_body)
+        layout.addWidget(pbutton)
 
         dock = QDockWidget("Object Tree", self)
         dock.setWidget(panel)
@@ -150,7 +153,7 @@ class MainWindow(QMainWindow):
         # Make Ground/Inertial Selector
         if body is not None:
             make_ground = menu.addAction("Set as Ground")
-            make_ground.triggered.connect(lambda: self.make_ground(body.item))
+            make_ground.triggered.connect(lambda: self.make_ground(body))
 
         menu.exec_(self.viewer.mapToGlobal(pos))
 
@@ -172,26 +175,21 @@ class MainWindow(QMainWindow):
     def set_rotation(self, body, face):
         pass
 
-    def make_ground(self, item):
-        body = item.data(0, Qt.UserRole)
-        if body is None:
-            return
-        if self.ground_body is not None:
-            self.set_bold(self.ground_body.item, False)
+    def make_ground(self, body):
+        body.parent = None
         self.ground_body = body
-        self.set_bold(item ,True)
-        print(body.name, "is now ground")
-
+        self.rebuild_tree()
         cog = self.centre_of_g(body)
         frame = gp_Ax2(cog, gp_Dir(0,0,1), gp_Dir(1,0,0))
         self.show_ground_frame(frame)
-
 
     def on_tree_click(self, item, column):
 
         ## Handles setting parent functionality
         if self.pending_child is not None:
-            self.do_set_parent(self.pending_child, item)
+            new_parent = item.data(0, Qt.UserRole)
+            if new_parent is not None:
+                self.set_parent(self.pending_child, new_parent)
             self.pending_child = None
             return
         
@@ -208,6 +206,9 @@ class MainWindow(QMainWindow):
         item = self.tree.itemAt(pos)
         if item is None:
             return
+        body = item.data(0, Qt.UserRole)
+        if body is None:
+            return
 
         # Define context menu
         menu = QMenu(self)
@@ -216,52 +217,60 @@ class MainWindow(QMainWindow):
         rename = menu.addAction("Rename")
         rename.triggered.connect(lambda: self.on_click_rename(item))
 
-        menu.addSeperator()
+        menu.addSeparator()
 
         # Set Parent
         set_parent = menu.addAction("Set Parent")
-        set_parent.triggered.connect(lambda: self.start_set_parent(item))
+        set_parent.triggered.connect(lambda: self.start_set_parent(body))
 
         # Remove Parent
         unparent = menu.addAction("Remove Parent")
-        unparent.triggered.connect(lambda: self.unparent(item))
+        unparent.triggered.connect(lambda: self.unparent(body))
 
-        menu.addSeperator()
+        menu.addSeparator()
 
         # Hide
         hide = menu.addAction("Hide Body")
-        hide.triggered.connect(lambda: self.hide_body(item))
+        hide.triggered.connect(lambda: self.hide_body(body))
 
         # Show
         show = menu.addAction("Show Body")
-        show.triggered.connect(lambda: self.show_body(item))
+        show.triggered.connect(lambda: self.show_body(body))
 
-        menu.addSeperator()
+        menu.addSeparator()
         
         # Delete
         delete_item = menu.addAction("Delete")
-        delete_item.triggered.connect(lambda: self.delete_item_click(item))
+        delete_item.triggered.connect(lambda: self.delete_body(body))
 
         # Show context menu
         menu.exec_(self.tree.viewport().mapToGlobal(pos))
 
     def on_item_changed(self, item, column):
         body = item.data(0, Qt.UserRole)
-        if body is not None:
+        if body is not None and column == 0:
             body.name = item.text(0)
 
     def on_click_rename(self, item):
         item.setFlags(item.flags() | Qt.ItemIsEditable)
         self.tree.editItem(item,0)
 
-    def start_set_parent(self,item):
-        self.pending_child = item
-        print("Click new parent for",item.text(0))
+    def start_set_parent(self, body):
+        self.pending_child = body
+        print("Click new parent for", body.name)
 
-    def do_set_parent(self,item, new_parent):
-        self.take_item(item)
-        new_parent.addChild(item)
-        new_parent.setExpanded(True)
+    def set_parent(self, body, new_parent):
+        if body is self.ground_body:
+            print("The ground body can't have a parent")
+            return
+        p = new_parent
+        while p is not None:
+            if p is body:
+                print("Can't parent a body to itself or its own child")
+                return
+            p = p.parent
+        body.parent = new_parent
+        self.rebuild_tree()
 
     def take_item(self,item):
         old_parent = item.parent()
@@ -271,47 +280,63 @@ class MainWindow(QMainWindow):
         else:
             old_parent.removeChild(item)
 
-    def unparent(self, item):
-        self.take_item(item)
+    def unparent(self, body):
+        body.parent = None
+        self.rebuild_tree()
+
+    def children_of(self, body):
+        return [b for b in self.bodies if b.parent is body]
+
+    def parent_text(self, body):
+        if body is self.ground_body:
+            return "Ground"
+        if body.parent is None:
+            return "Unconnected"
+        return body.parent.name
+
+    def rebuild_tree(self):
+        self.tree.clear()
+        if self.ground_body is not None:
+            self.add_body_item(self.ground_body)
+        for body in self.bodies:
+            if body.parent is None and body is not self.ground_body:
+                self.add_body_item(body)
+        self.tree.expandAll()
+
+    def add_body_item(self, body):
+        item = QTreeWidgetItem([body.name, self.parent_text(body)])
+        item.setData(0, Qt.UserRole, body)
+        body.item = item
         self.tree.addTopLevelItem(item)
+        if body is self.ground_body:
+            self.set_bold(item, True)
+        for child in self.children_of(body):
+            self.add_body_item(child)
 
-    ## Jarvis, delete this
-    def on_click_add_body(self):
-        create = QTreeWidgetItem(["New Body"])
-        self.tree.addTopLevelItem(create)
+    def hide_body(self, body):
+        if body.ais is not None:
+            self.display.Context.Erase(body.ais, True)
 
-    def hide_body(self, item):
-        body = item.data(0, Qt.UserRole)
-        if body is not None and body.ais is not None:
-            ctx = self.display.Context
-            ctx.Erase(body.ais, True)
+    def show_body(self, body):
+        if body.ais is not None:
+            self.display.Context.Display(body.ais, True)
 
-    def show_body(self, item):
-        body = item.data(0, Qt.UserRole)
-        if body is not None and body.ais is not None:
-            ctx = self.display.Context
-            ctx.Display(body.ais, True)
+    def delete_body(self, body):
+        for child in self.children_of(body):
+            child.parent = None
+        if body.ais is not None:
+            self.display.Context.Remove(body.ais, True)
+        self.bodies.remove(body)
 
-    def delete_item_click(self, item):
-        # Move Children so theyre not deleted
-        while item.childCount() > 0:
-            child = item.takeChild(0)
-            self.tree.addTopLevelItem(child)
-
-        # Remove from the tree
-        self.take_item(item)
-
-        # Remove from viewer and body list
-        body = item.data(0, Qt.UserRole)
-        if body is not None:
-            if body.ais is not None:
-                self.display.Context.Remove(body.ais, True)
-            if body in self.bodies:
-                self.bodies.remove(body)
-
-        # Cancel Set Parent if it was waiting
-        if self.pending_child is item:
+        if body is self.ground_body:
+            self.ground_body = None
+            if self.ground_trihedron is not None:
+                self.display.Context.Remove(self.ground_trihedron, True)
+                self.ground_trihedron = None
+        
+        if self.pending_child is body:
             self.pending_child = None
+        self.rebuild_tree()
 
     ## Body finder (for face selection)
     def find_body(self,face):
@@ -325,6 +350,7 @@ class MainWindow(QMainWindow):
 
     ## STEP Loading sequence
     def load_step(self,path):
+        self.ground_body = None
         self.display.EraseAll()
         self.bodies = []
         for name, shape in read_step_bodies(path):
@@ -332,17 +358,13 @@ class MainWindow(QMainWindow):
             body.shape = shape
             body.ais = self.display.DisplayShape(shape, update = False)[0]
             self.bodies.append(body)
-
-            item = QTreeWidgetItem([body.name])
-            item.setData(0, Qt.UserRole, body)
-            body.item = item
-            self.tree.addTopLevelItem(item)
+        self.rebuild_tree()
         self.display.FitAll()
         self.display.SetSelectionModeFace()
 
     ## STEP file browser
     def on_open_step(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Open Step file", "", "STEP files (*.step, *.stp)")
+        path, _ = QFileDialog.getOpenFileName(self, "Open Step file", "", "STEP files (*.step *.stp)")
         if not path:
             return
         self.load_step(path)
@@ -379,6 +401,7 @@ class Body:
         self.shape = None
         self.ais = None
         self.item = None
+        self.parent = None
 
 
 
