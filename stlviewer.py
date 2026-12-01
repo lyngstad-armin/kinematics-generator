@@ -9,7 +9,7 @@ from PyQt5.QtWidgets import QApplication, QMainWindow
 from PyQt5.QtWidgets import (QLabel, QDockWidget, QTreeWidget, QTreeWidgetItem, QWidget, QVBoxLayout, QPushButton)
 from PyQt5.QtCore import Qt
 from PyQt5.QtCore import pyqtSignal
-from PyQt5.QtWidgets import QHeaderView, QInputDialog, QFileDialog, QMenu, QPlainTextEdit
+from PyQt5.QtWidgets import QHeaderView, QInputDialog, QFileDialog, QMenu, QPlainTextEdit, QSlider
 
 ## Step Reader Import
 from OCC.Core.STEPCAFControl import STEPCAFControl_Reader
@@ -38,7 +38,12 @@ from OCC.Core.BRepGProp import brepgprop
 ## Imports for log window
 from datetime import datetime
 
-path = r"C:\Users\Public\Documents\test_view_asm.stp"
+## Preview motion imports
+import math
+from OCC.Core.gp import gp_Trsf
+from OCC.Core.TopLoc import TopLoc_Location
+
+path = r"C:\Users\Public\Documents\test_view_asm_strt.stp"
 
 ## Read Step Body
 def read_step_bodies(path):
@@ -121,12 +126,17 @@ class MainWindow(QMainWindow):
         self.tree.customContextMenuRequested.connect(self.on_tree_menu)
         self.tree.itemChanged.connect(self.on_item_changed)
 
-        ## Panel holding button
+        ## Joint Slider Panel
         panel = QWidget()
-        pbutton = QPushButton("Placeholder button")
+        self.joint_slider = QSlider(Qt.Horizontal)
+        self.joint_slider.setEnabled(False)
+        self.joint_slider.valueChanged.connect(self.on_joint_slider)
         layout = QVBoxLayout(panel)
+        reset = QPushButton("Reset Pose")
+        reset.clicked.connect(self.reset_pose)
         layout.addWidget(self.tree)
-        layout.addWidget(pbutton)
+        layout.addWidget(reset)
+        layout.addWidget(self.joint_slider)
 
         ## Message log
         self.log_box = QPlainTextEdit()
@@ -150,11 +160,13 @@ class MainWindow(QMainWindow):
         self.bodies = []
         self.ground_body = None
         self.ground_trihedron = None
+        self.slider_body = None
     
     ## Print to log widget
     def log(self, message):
         self.log_box.appendPlainText(f"[{datetime.now():%H:%M:%S}]: {message}")
 
+    ## Context menu in 3D view
     def on_viewer_menu(self, pos):
         ctx = self.display.Context
         if not ctx.HasDetected():
@@ -196,6 +208,7 @@ class MainWindow(QMainWindow):
         ctx.Deactivate(trihedron)
         self.ground_trihedron = trihedron
 
+    ## Text helper
     def set_bold(self, item, bold):
         font = item.font(0)
         font.setBold(bold)
@@ -291,6 +304,7 @@ class MainWindow(QMainWindow):
         i, sign = aligned
         return f"e{i}" if sign > 0 else f"-e{i}"
 
+    ## Ground body
     def make_ground(self, body):
         body.parent = None
         self.ground_body = body
@@ -302,6 +316,7 @@ class MainWindow(QMainWindow):
         frame = gp_Ax2(body.cog, gp_Dir(0,0,1), gp_Dir(1,0,0))
         self.show_ground_frame(frame)
 
+    ## Selecting bodies in the tree
     def on_tree_click(self, item, column):
 
         ## Handles setting parent functionality
@@ -311,14 +326,17 @@ class MainWindow(QMainWindow):
                 self.set_parent(self.pending_child, new_parent)
             self.pending_child = None
             return
-        
+
         body = item.data(0, Qt.UserRole)
+        self.select_for_slider(body)
+
         if body is None or body.ais is None:
             return
         ctx = self.display.Context
         ctx.ClearSelected(False)
         ctx.SetSelected(body.ais,True)
 
+    ## Tree context menu
     def on_tree_menu(self, pos):
         
         ## Retrieve selected item
@@ -337,9 +355,21 @@ class MainWindow(QMainWindow):
             label = item.data(0, Qt.UserRole + 1)
 
             # Edit
-            edit = menu.addAction("Edit")
-            edit.triggered.connect(lambda: self.click_edit_properties(body, label))
-            
+            if label in ("Mass", "Limit min", "Limit max"):
+                edit = menu.addAction("Edit")
+                edit.triggered.connect(lambda: self.click_edit_properties(body, label))
+
+            if label == "Motion Link":
+                flip_axis = menu.addAction("Flip Axis")
+                flip_axis.triggered.connect(lambda: self.flip_axis(body))
+                flip_axis.setEnabled(body.joint is not None)
+
+                menu.addSeparator()
+
+                clear_motion_link = menu.addAction("Clear Motion Link")
+                clear_motion_link.triggered.connect(lambda: self.clear_joint(body))
+                clear_motion_link.setEnabled(body.joint is not None)
+
             # Show context menu
             menu.exec_(self.tree.viewport().mapToGlobal(pos))
             return
@@ -446,6 +476,15 @@ class MainWindow(QMainWindow):
             prop = QTreeWidgetItem(item, [label, self.property_text(body, label)])
             prop.setData(0, Qt.UserRole, body)
             prop.setData(0, Qt.UserRole + 1 , label)
+        
+            ## Sublevel under motion link (limits)
+            if label == "Motion Link" and body.joint is not None:
+                symbol = "θ" if body.joint.kind == "revolute" else "d"
+                for limit, name in [("Limit min", f"{symbol} min"), ("Limit max", f"{symbol} max")]:
+                    sub = QTreeWidgetItem(prop, [name, self.property_text(body, limit)])
+                    sub.setData(0, Qt.UserRole, body)
+                    sub.setData(0, Qt.UserRole + 1, limit)
+        
         if body is self.ground_body:
             self.set_bold(item, True)
         for child in self.children_of(body):
@@ -552,6 +591,7 @@ class MainWindow(QMainWindow):
         body.cog = props.CentreOfMass()
         body.inertia = props.MatrixOfInertia()
 
+    ## Write propery text in subs of tree
     def property_text(self, body, label):
         if label == "Mass":
             mass = body.volume * body.density * 1e-3
@@ -566,8 +606,14 @@ class MainWindow(QMainWindow):
                 return "Not set"
             d = body.joint.axis.Direction()
             return f"{body.joint.kind.capitalize()} {self.direction_text(body.joint.axis.Direction())}"
+        if label in ("Limit min", "Limit max"):
+            j = body.joint
+            value = j.min if label == "Limit min" else j.max
+            unit = "°" if j.kind == "revolute" else "mm"
+            return f"{value:.1f}{unit}"
         return ""
 
+    ## Edit properties
     def click_edit_properties(self, body, label):
         if label == "Mass":
             current = body.volume * body.density * 1e-3
@@ -576,7 +622,110 @@ class MainWindow(QMainWindow):
             if ok and body.volume > 0:
                 body.density = value / (body.volume * 1e-3)
                 self.rebuild_tree()
+        elif label in ("Limit min", "Limit max"):
+            j = body.joint
+            unit = "°" if j.kind == "revolute" else "mm"
+            current = j.min if label == "Limit min" else j.max
+            value, ok = QInputDialog.getDouble(
+                self, "Edit Limit", f"{label} [{unit}]:", current, -1e6, 1e6, 1)
+            if not ok:
+                return
+            if (label == "Limit min" and value >= j.max) or (label == "Limit max" and value <= j.min):
+                self.log("Min must be smaller than max")
+                return
+            if label == "Limit min":
+                j.min = value
+            else:
+                j.max = value
+            j.value = max(j.min, min(j.value, j.max))
+            self.update_positions()
+            if self.slider_body is body:
+                self.select_for_slider(body)
+            self.rebuild_tree()
 
+    ## Slider select
+    def select_for_slider(self, body):
+        self.slider_body = body
+        s = self.joint_slider
+        if body.joint is None:
+            s.setEnabled(False)
+            return
+        s.blockSignals(True)
+        s.setRange(int(body.joint.min), int(body.joint.max))
+        s.setValue(int(body.joint.value))
+        s.blockSignals(False)
+        s.setEnabled(True)
+
+    ## On joint slider
+    def on_joint_slider(self,value):
+        if self.slider_body is None or self.slider_body.joint is None:
+            return
+        self.slider_body.joint.value = value
+        self.update_positions()
+
+    ## Joint to transformation
+    def joint_trsf(self, joint):
+        t = gp_Trsf()
+        if joint is None:
+            return t
+        if joint.kind == "revolute":
+            t.SetRotation(joint.axis, math.radians(joint.value))
+        elif joint.kind == "prismatic":
+            t.SetTranslation(gp_Vec(joint.axis.Direction()).Multiplied(joint.value))
+        return t
+
+    ## Update body positions
+    def update_positions(self):
+        for body in self.bodies:
+            if body.parent is None:
+                self.place_body(body, gp_Trsf())
+        self.display.Context.UpdateCurrentViewer()
+
+    ## Transform / place bodies
+    def place_body(self, body, parent_world):
+        world = parent_world.Multiplied(self.joint_trsf(body.joint))
+        ctx = self.display.Context
+        if body.ais is not None:
+            ctx.SetLocation(body.ais, TopLoc_Location(world))
+        if body.axis_ais is not None:
+            ctx.SetLocation(body.axis_ais, TopLoc_Location(parent_world))
+        for child in self.children_of(body):
+            self.place_body(child, world)
+
+    ## Reset Pose
+    def reset_pose(self):
+        for body in self.bodies:
+            if body.joint is not None:
+                body.joint.value = 0.0
+        self.update_positions()
+        if self.slider_body is not None:
+            self.select_for_slider(self.slider_body)
+
+    ## Clear Motion Link
+    def clear_joint(self, body):
+        if body.joint is None:
+            return
+        body.joint = None
+        self.draw_joint_axis(body)
+        self.update_positions()
+        if self.slider_body is body:
+            self.select_for_slider(body)
+        self.rebuild_tree()
+        self.log(f"{body.name}: motion link cleared")
+
+    ## Flip motion link axis
+    def flip_axis(self, body):
+        if body.joint is None:
+            return
+        body.joint.axis.Reverse()
+        body.joint.min, body.joint.max = -body.joint.max, -body.joint.min
+        body.joint.value = - body.joint.value
+        self.draw_joint_axis(body)
+        self.update_positions()
+        if self.slider_body is body:
+            self.select_for_slider(body)
+        self.rebuild_tree()
+        self.log(f"{body.name}: motion link flipped")
 
 class Body:
     def __init__(self,name):
@@ -599,6 +748,12 @@ class Joint:
         self.kind = kind
         self.axis = axis
         self.value = 0.0
+
+        if kind == "revolute":
+            self.min, self.max = -180.0, 180.0
+        else:
+            self.min, self.max = -100.0, 100.0
+
 
 
 app = QApplication(sys.argv)
