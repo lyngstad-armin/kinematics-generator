@@ -12,6 +12,7 @@ from PyQt5.QtWidgets import QMenu
 from PyQt5.QtWidgets import QFileDialog
 from PyQt5.QtCore import pyqtSignal
 from PyQt5.QtWidgets import QHeaderView
+from PyQt5.QtWidgets import QInputDialog
 
 ## Step Reader Import
 from OCC.Core.STEPCAFControl import STEPCAFControl_Reader
@@ -146,9 +147,9 @@ class MainWindow(QMainWindow):
        
         menu = QMenu(self)
 
-        # Rotation Axis Selector
-        set_rotation = menu.addAction("Set Rotation Axis")
-        set_rotation.triggered.connect(lambda: self.set_rotation(body, face))
+        # Motion Link Selector
+        set_motion = menu.addAction("Set Motion Link")
+        set_motion.triggered.connect(lambda: self.set_motion(body, face))
 
         # Make Ground/Inertial Selector
         if body is not None:
@@ -172,15 +173,14 @@ class MainWindow(QMainWindow):
         font.setBold(bold)
         item.setFont(0, font)
 
-    def set_rotation(self, body, face):
+    def set_motion(self, body, face):
         pass
 
     def make_ground(self, body):
         body.parent = None
         self.ground_body = body
         self.rebuild_tree()
-        cog = self.centre_of_g(body)
-        frame = gp_Ax2(cog, gp_Dir(0,0,1), gp_Dir(1,0,0))
+        frame = gp_Ax2(body.cog, gp_Dir(0,0,1), gp_Dir(1,0,0))
         self.show_ground_frame(frame)
 
     def on_tree_click(self, item, column):
@@ -212,6 +212,25 @@ class MainWindow(QMainWindow):
 
         # Define context menu
         menu = QMenu(self)
+
+        ## Property Level Context Menu
+        if item.data(0, Qt.UserRole + 1 ) != "body":
+            label = item.data(0, Qt.UserRole + 1)
+
+            # Edit
+            edit = menu.addAction("Edit")
+            edit.triggered.connect(lambda: self.click_edit_properties(body, label))
+
+            menu.addSeparator()
+
+            # Something
+            placeholder = menu.addAction("Iunno")
+            
+            # Show context menu
+            menu.exec_(self.tree.viewport().mapToGlobal(pos))
+            return
+
+        ## Body Level Context Menu
 
         # Rename trigger
         rename = menu.addAction("Rename")
@@ -247,6 +266,8 @@ class MainWindow(QMainWindow):
         menu.exec_(self.tree.viewport().mapToGlobal(pos))
 
     def on_item_changed(self, item, column):
+        if item.data(0, Qt.UserRole + 1) != "body":
+            return
         body = item.data(0, Qt.UserRole)
         if body is not None and column == 0:
             body.name = item.text(0)
@@ -295,19 +316,28 @@ class MainWindow(QMainWindow):
         return body.parent.name
 
     def rebuild_tree(self):
+        self.tree.blockSignals(True)
         self.tree.clear()
         if self.ground_body is not None:
             self.add_body_item(self.ground_body)
         for body in self.bodies:
             if body.parent is None and body is not self.ground_body:
                 self.add_body_item(body)
-        self.tree.expandAll()
+        #self.tree.expandAll()
+        self.tree.blockSignals(False)
 
     def add_body_item(self, body):
         item = QTreeWidgetItem([body.name, self.parent_text(body)])
         item.setData(0, Qt.UserRole, body)
         body.item = item
         self.tree.addTopLevelItem(item)
+
+        ## ChildLevel for tree view (Inertia, Mass, Axis of Rotation)
+        item.setData(0, Qt.UserRole + 1, "body")
+        for label in ["Mass", "Motion Link"]:
+            prop = QTreeWidgetItem(item, [label, self.property_text(body, label)])
+            prop.setData(0, Qt.UserRole, body)
+            prop.setData(0, Qt.UserRole + 1 , label)
         if body is self.ground_body:
             self.set_bold(item, True)
         for child in self.children_of(body):
@@ -356,6 +386,7 @@ class MainWindow(QMainWindow):
         for name, shape in read_step_bodies(path):
             body = Body(name or "Unnamed")
             body.shape = shape
+            self.compute_properties(body)
             body.ais = self.display.DisplayShape(shape, update = False)[0]
             self.bodies.append(body)
         self.rebuild_tree()
@@ -389,12 +420,40 @@ class MainWindow(QMainWindow):
                 print("on body:", body.name)
                 self.tree.setCurrentItem(body.item)
 
-    ## Centre of Gravity helper
-    def centre_of_g(self, body):
+    ## Compute Body Properties
+    def compute_properties(self, body):
         props = GProp_GProps()
-        brepgprop.VolumeProperties(body.shape, props)
-        return props.CentreOfMass() #gp_Pnt
-    
+        brepgprop.VolumeProperties(body.shape,props)
+        body.volume = props.Mass()
+        body.cog = props.CentreOfMass()
+        body.inertia = props.MatrixOfInertia()
+
+    def property_text(self, body, label):
+        if label == "Mass":
+            mass = body.volume * body.density * 1e-3
+            return f"{mass:.2f}g"
+        if label == "Inertia":
+            m = body.inertia
+            k = body.density * 1e-3
+            return (f"Ixx {m.Value(1,1)*k:.1f}  Iyy {m.Value(2,2)*k:.1f}  "
+                    f"Izz {m.Value(3,3)*k:.1f} g·mm^2")
+        if label == "Motion Link":
+            if body.joint is None:
+                return "Not set"
+            d = body.joint.axis.Direction()
+            return f"{body.joint.kind.capitalize()} ({d.X():.2f}, {d.Y():.2f}, {d.Z():.2f})"
+        return ""
+
+    def click_edit_properties(self, body, label):
+        if label == "Mass":
+            current = body.volume * body.density * 1e-3
+            value, ok = QInputDialog.getDouble(
+                self, "Edit mass", f"Mass of {body.name} [g]:", current, 0 , 1e12, 2)
+            if ok and body.volume > 0:
+                body.density = value / (body.volume * 1e-3)
+                self.rebuild_tree()
+
+
 class Body:
     def __init__(self,name):
         self.name = name
@@ -403,6 +462,18 @@ class Body:
         self.item = None
         self.parent = None
 
+        # Properties
+        self.volume = None
+        self.cog = None
+        self.intertia = None
+        self.density = 1.28  # Default PLA g/cm^3
+        self.joint = None
+
+class Joint:
+    def __init__(self, kind, axis):
+        self.kind = kind
+        self.axis = axis
+        self.value = 0.0
 
 
 app = QApplication(sys.argv)
