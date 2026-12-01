@@ -31,6 +31,8 @@ from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
 from OCC.Core.AIS import AIS_Trihedron
 from OCC.Core.Geom import Geom_Axis2Placement
 from OCC.Core.gp import gp_Ax2, gp_Pnt, gp_Dir, gp_Ax1, gp_Vec
+from OCC.Core.Prs3d import Prs3d_DatumParts_XAxis, Prs3d_DatumParts_YAxis, Prs3d_DatumParts_ZAxis
+from OCC.Core.TCollection import TCollection_ExtendedString
 
 ## Volume, Mass and Inertia Imports
 from OCC.Core.GProp import GProp_GProps
@@ -43,6 +45,8 @@ from datetime import datetime
 import math
 from OCC.Core.gp import gp_Trsf
 from OCC.Core.TopLoc import TopLoc_Location
+from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_RGB
+from OCC.Core.Graphic3d import Graphic3d_MaterialAspect, Graphic3d_NOM_PLASTIC
 
 ## Read Step Body
 def read_step_bodies(path):
@@ -160,6 +164,7 @@ class MainWindow(QMainWindow):
         self.ground_body = None
         self.ground_trihedron = None
         self.slider_body = None
+        self.pending_orient = None
     
     ## Print to log widget
     def log(self, message):
@@ -194,18 +199,18 @@ class MainWindow(QMainWindow):
             make_ground = menu.addAction("Set as body as ground")
             make_ground.triggered.connect(lambda: self.make_ground(body))
 
-            menu.exec_(self.viewer.mapToGlobal(pos))
+            menu.addSeparator()
 
-    ## Show inertial frame when ground body exists
-    def show_ground_frame(self, frame):
-        ctx = self.display.Context
-        if self.ground_trihedron is not None:
-            ctx.Remove(self.ground_trihedron, False)
-        trihedron = AIS_Trihedron(Geom_Axis2Placement(frame))
-        trihedron.SetSize(50)
-        ctx.Display(trihedron, True)
-        ctx.Deactivate(trihedron)
-        self.ground_trihedron = trihedron
+            # Reorient frame
+            orient_menu = menu.addMenu("Orient Frame")
+            closest = orient_menu.addAction("Closest Axis")
+            closest.triggered.connect(lambda: self.start_orient(body, None))
+            orient_menu.addSeparator()
+            for i in (1,2,3):
+                a = orient_menu.addAction(f"Axis {i}")
+                a.triggered.connect(lambda checked = False, i=i: self.start_orient(body, i))
+
+            menu.exec_(self.viewer.mapToGlobal(pos))
 
     ## Text helper
     def set_bold(self, item, bold):
@@ -245,8 +250,8 @@ class MainWindow(QMainWindow):
             else:
                 self.log("A prismatic link needs a cylindrical or flat face")
             return
-        if self.aligned_axis(axis.Direction()) is None:
-                    self.log("Only motion links along e1, e2 or e3 are supported for now")
+        if self.aligned_axis(axis.Direction(), self.body_frame(body)) is None:
+                    self.log("Only motion links along the body frame's e1, e2 or e3 are supported for now")
                     return
         
         body.joint = Joint(kind, axis)
@@ -256,9 +261,10 @@ class MainWindow(QMainWindow):
         self.draw_joint_axis(body)
 
     ## Check if axis is aligned with frame (only inertial for now)
-    def aligned_axis(self, d, tol=1e-6):
-        for i, c in enumerate([d.X(), d.Y(), d.Z()], start=1):
-            if abs(abs(c) - 1) < tol:
+    def aligned_axis(self, d, frame, tol=1e-6):
+        components = [d.Dot(frame.XDirection()), d.Dot(frame.YDirection()), d.Dot(frame.Direction())]
+        for i, c in enumerate(components, start = 1):
+            if abs(abs(c) -1) < tol:
                 return i, (1 if c > 0 else -1)
         return None
 
@@ -297,8 +303,9 @@ class MainWindow(QMainWindow):
         ctx.Deactivate(body.axis_ais)
 
     ## Name directions
-    def direction_text(self, d):
-        aligned = self.aligned_axis(d)
+    def direction_text(self, body):
+        d = body.joint.axis.Direction()
+        aligned = self.aligned_axis(d, self.body_frame(body))
         if aligned is None:
             return f"({d.X():.2f}, {d.Y():.2f}, {d.Z():.2f})"
         i, sign = aligned
@@ -306,8 +313,9 @@ class MainWindow(QMainWindow):
 
     ## Ground body
     def make_ground(self, body):
-        body.parent = None
+        old_ground = self.ground_body
         self.ground_body = body
+        body.parent = None
         if body.joint is not None:
             self.log(f"{body.name} has a motion link; removed, since ground can't move")
         body.joint = None
@@ -316,8 +324,9 @@ class MainWindow(QMainWindow):
             self.select_for_slider(body)
         self.draw_joint_axis(body)
         self.rebuild_tree()
-        frame = gp_Ax2(body.cog, gp_Dir(0,0,1), gp_Dir(1,0,0))
-        self.show_ground_frame(frame)
+        if old_ground is not None:
+            self.draw_body_frame(old_ground)
+        self.draw_body_frame(body)
 
     ## Selecting bodies in the tree
     def on_tree_click(self, item, column):
@@ -519,18 +528,17 @@ class MainWindow(QMainWindow):
         if body.axis_ais is not None:
             self.display.Context.Remove(body.axis_ais, True)
 
-        if body is self.ground_body:
-            self.ground_body = None
-            if self.ground_trihedron is not None:
-                self.display.Context.Remove(self.ground_trihedron, True)
-                self.ground_trihedron = None
+        if body.frame_ais is not None:
+            self.display.Context.Remove(body.frame_ais, True)
         
         if self.pending_child is body:
             self.pending_child = None
         if self.slider_body is body:
             self.slider_body = None
             self.joint_slider.setEnabled(False)
-        
+        if body is self.ground_body:
+            self.ground_body = None
+
         ctx.UpdateCurrentViewer()
         self.display.View.Redraw()
         self.rebuild_tree()
@@ -553,8 +561,16 @@ class MainWindow(QMainWindow):
             body = Body(name or "Unnamed")
             body.shape = shape
             self.compute_properties(body)
+            self.draw_body_frame(body)
             body.ais = self.display.DisplayShape(shape, update = False)[0]
             self.bodies.append(body)
+
+            # Display settings
+            # should make a preferences tab.
+            self.display.Context.SetMaterial(body.ais, Graphic3d_MaterialAspect(Graphic3d_NOM_PLASTIC), False)
+            self.display.Context.SetTransparency(body.ais, 0.1, False)   # 0 = solid, 1 = invisible
+            colour = Quantity_Color(0.16, 0.22, 0.07, Quantity_TOC_RGB)
+            self.display.Context.SetColor(body.ais, colour, False)
         self.rebuild_tree()
         self.display.FitAll()
         self.display.SetSelectionModeFace()
@@ -577,6 +593,13 @@ class MainWindow(QMainWindow):
             if shape.ShapeType() != TopAbs_FACE:
                 continue
             face = topods.Face(shape)
+
+            if self.pending_orient is not None:
+                body, axis_index = self.pending_orient
+                self.pending_orient = None
+                self.orient_frame(body, axis_index, face)
+                return
+
             surf = BRepAdaptor_Surface(face)
             kind = surf.GetType()
             if kind == GeomAbs_Plane:
@@ -613,7 +636,7 @@ class MainWindow(QMainWindow):
             if body.joint is None:
                 return "Not set"
             d = body.joint.axis.Direction()
-            return f"{body.joint.kind.capitalize()} {self.direction_text(body.joint.axis.Direction())}"
+            return f"{body.joint.kind.capitalize()} {self.direction_text(body)}"
         if label in ("Limit min", "Limit max"):
             j = body.joint
             value = j.min if label == "Limit min" else j.max
@@ -699,6 +722,8 @@ class MainWindow(QMainWindow):
             ctx.SetLocation(body.axis_ais, TopLoc_Location(parent_world))
         for child in self.children_of(body):
             self.place_body(child, world)
+        if body.frame_ais is not None:
+            ctx.SetLocation(body.frame_ais, TopLoc_Location(world))
 
     ## Reset Pose
     def reset_pose(self):
@@ -735,15 +760,94 @@ class MainWindow(QMainWindow):
         self.rebuild_tree()
         self.log(f"{body.name}: motion link flipped")
 
+    ## Make trihedron for bodyframes
+    def make_trihedron(self, frame, size):
+        trihedron = AIS_Trihedron(Geom_Axis2Placement(frame))
+        trihedron.SetSize(size)
+        trihedron.SetLabel(Prs3d_DatumParts_XAxis, TCollection_ExtendedString("1"))
+        trihedron.SetLabel(Prs3d_DatumParts_YAxis, TCollection_ExtendedString("2"))
+        trihedron.SetLabel(Prs3d_DatumParts_ZAxis, TCollection_ExtendedString("3"))
+        return trihedron
+
+    ## Build body frame
+    def body_frame(self, body):
+        return gp_Ax2(body.cog, body.frame_z, body.frame_x)
+
+    ## Draw body frames
+    def draw_body_frame(self, body):
+        ctx = self.display.Context
+        if body.frame_ais is not None:
+            ctx.Remove(body.frame_ais, False)
+        size = 60 if body is self.ground_body else 25
+        body.frame_ais = self.make_trihedron(self.body_frame(body), size)
+        ctx.Display(body.frame_ais, False)
+        ctx.Deactivate(body.frame_ais)
+        self.display.Context.UpdateCurrentViewer()
+
     ## Clear scene
     def clear_scene(self):
         self.display.Context.RemoveAll(False)
         self.bodies = []
         self.ground_body = None
-        self.ground_trihedron = None
         self.pending_child = None
+        self.pending_orient = None
         self.slider_body = None
         self.joint_slider.setEnabled(False)
+
+    ## Find direction on a face
+    def face_direction(self, face):
+        surf = BRepAdaptor_Surface(face)
+        surface_type = surf.GetType()
+        if surface_type == GeomAbs_Plane:
+            d = surf.Plane().Axis().Direction()
+            if face.Orientation() == TopAbs_REVERSED:
+                d.Reverse()
+            return d
+        if surface_type == GeomAbs_Cylinder:
+            return surf.Cylinder().Axis().Direction()
+        return None
+
+    ## Orient the frame
+    def orient_frame(self, body, axis_index, face):
+        d = self.face_direction(face)
+        if d is None:
+            self.log("Pick a flat or cylindrical face to orient the frame")
+            return
+
+        frame = self.body_frame(body)
+        axes = {1: frame.XDirection(), 2: frame.YDirection(), 3: frame.Direction()}
+
+        ## Closest Axis
+        if axis_index is None:
+            axis_index = max(axes, key=lambda i: axes[i].Dot(d))
+
+        a = axes[axis_index]
+        angle = a.Angle(d)
+        if angle < 1e-9:
+            self.log(f"{body.name}: axis {axis_index} already points along the face")
+            return
+        if abs(angle - math.pi) < 1e-9:
+            turn_dir = axes[2 if axis_index == 1 else 1]
+        else:
+            turn_dir = a.Crossed(d)
+
+        frame.Rotate(gp_Ax1(frame.Location(), turn_dir), angle)
+        body.frame_z = frame.Direction()
+        body.frame_x = frame.XDirection()
+
+        self.draw_body_frame(body)
+        self.log(f"{body.name}: frame axis {axis_index} oriented along face")
+
+        if body.joint is not None and self.aligned_axis(body.joint.axis.Direction(), self.body_frame(body)) is None:
+            self.log(f"Warning: {body.name}'s motion link is no longer along a frame axis")
+        self.rebuild_tree()
+
+    ## Start orienting frame
+    def start_orient(self, body, axis_index):
+        self.reset_pose()
+        self.pending_orient = (body,axis_index)
+        which = "the closest axis" if axis_index is None else f"axis {axis_index}"
+        self.log(f"Click a face to orient {which} of {body.name}")
 
 class Body:
     def __init__(self,name):
@@ -760,6 +864,11 @@ class Body:
         self.inertia = None
         self.density = 1.28  # Default PLA g/cm^3
         self.joint = None
+
+        # Frame
+        self.frame_z = gp_Dir(0,0,1)
+        self.frame_x = gp_Dir(1,0,0)
+        self.frame_ais = None
 
 class Joint:
     def __init__(self, kind, axis):
@@ -791,5 +900,5 @@ if len(sys.argv) > 1:
         window.load_step(sys.argv[1])
     except Exception as e:
         window.log(f"Could not open {sys.argv[1]}: {e}")
-        
+
 app.exec_()
