@@ -8,11 +8,8 @@ import sys
 from PyQt5.QtWidgets import QApplication, QMainWindow
 from PyQt5.QtWidgets import (QLabel, QDockWidget, QTreeWidget, QTreeWidgetItem, QWidget, QVBoxLayout, QPushButton)
 from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QMenu
-from PyQt5.QtWidgets import QFileDialog
 from PyQt5.QtCore import pyqtSignal
-from PyQt5.QtWidgets import QHeaderView
-from PyQt5.QtWidgets import QInputDialog
+from PyQt5.QtWidgets import QHeaderView, QInputDialog, QFileDialog, QMenu, QPlainTextEdit
 
 ## Step Reader Import
 from OCC.Core.STEPCAFControl import STEPCAFControl_Reader
@@ -26,16 +23,20 @@ from OCC.Core.TopoDS import topods
 from OCC.Core.BRepAdaptor import BRepAdaptor_Surface
 from OCC.Core.GeomAbs import GeomAbs_Plane, GeomAbs_Cylinder
 from OCC.Core.TopExp import TopExp_Explorer
-from OCC.Core.TopAbs import TopAbs_FACE
+from OCC.Core.TopAbs import TopAbs_FACE, TopAbs_REVERSED
+from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
 
 ## Coordinate trihedron Imports
 from OCC.Core.AIS import AIS_Trihedron
 from OCC.Core.Geom import Geom_Axis2Placement
-from OCC.Core.gp import gp_Ax2, gp_Pnt, gp_Dir
+from OCC.Core.gp import gp_Ax2, gp_Pnt, gp_Dir, gp_Ax1, gp_Vec
 
 ## Volume, Mass and Inertia Imports
 from OCC.Core.GProp import GProp_GProps
 from OCC.Core.BRepGProp import brepgprop
+
+## Imports for log window
+from datetime import datetime
 
 path = r"C:\Users\Public\Documents\test_view_asm.stp"
 
@@ -127,37 +128,64 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.tree)
         layout.addWidget(pbutton)
 
+        ## Message log
+        self.log_box = QPlainTextEdit()
+        self.log_box.setReadOnly(True)
+        self.log_box.setMaximumBlockCount(200)
+
+        log_dock = QDockWidget("Log", self)
+        log_dock.setWidget(self.log_box)
+        self.addDockWidget(Qt.BottomDockWidgetArea, log_dock)
+
         dock = QDockWidget("Object Tree", self)
         dock.setWidget(panel)
         self.addDockWidget(Qt.LeftDockWidgetArea, dock)
+        self.setCorner(Qt.BottomLeftCorner, Qt.LeftDockWidgetArea)
+        line = self.log_box.fontMetrics().lineSpacing()
+        margins = 2*self.log_box.frameWidth() + 2*int(self.log_box.document().documentMargin())
+        self.log_box.setFixedHeight(3 * line + margins)
 
         ## Initial values
         self.pending_child = None
         self.bodies = []
         self.ground_body = None
         self.ground_trihedron = None
+    
+    ## Print to log widget
+    def log(self, message):
+        self.log_box.appendPlainText(f"[{datetime.now():%H:%M:%S}]: {message}")
 
     def on_viewer_menu(self, pos):
         ctx = self.display.Context
         if not ctx.HasDetected():
             return
-        face = topods.Face(ctx.DetectedShape())
+        shape = ctx.DetectedShape()
+        if shape.ShapeType() != TopAbs_FACE:
+            return
+        face = topods.Face(shape)
         body = self.find_body(face)
-        print("right-clicked a face on", body.name if body else "?") 
-       
+        
         menu = QMenu(self)
-
-        # Motion Link Selector
-        set_motion = menu.addAction("Set Motion Link")
-        set_motion.triggered.connect(lambda: self.set_motion(body, face))
-
-        # Make Ground/Inertial Selector
         if body is not None:
-            make_ground = menu.addAction("Set as Ground")
+            self.log(f"Face on body {body.name} selected") 
+
+            # Revolute selector
+            set_rotation = menu.addAction("Set Revolute Joint")
+            set_rotation.triggered.connect(lambda: self.set_joint(body, face, "revolute"))
+
+            # Prismatic selector
+            set_extension = menu.addAction("Set Prismatic Joint")
+            set_extension.triggered.connect(lambda: self.set_joint(body, face, "prismatic"))
+
+            menu.addSeparator()
+
+            # Make Ground/Inertial Selector
+            make_ground = menu.addAction("Set as body as ground")
             make_ground.triggered.connect(lambda: self.make_ground(body))
 
-        menu.exec_(self.viewer.mapToGlobal(pos))
+            menu.exec_(self.viewer.mapToGlobal(pos))
 
+    ## Show inertial frame when ground body exists
     def show_ground_frame(self, frame):
         ctx = self.display.Context
         if self.ground_trihedron is not None:
@@ -173,12 +201,103 @@ class MainWindow(QMainWindow):
         font.setBold(bold)
         item.setFont(0, font)
 
-    def set_motion(self, body, face):
-        pass
+    ## Find axis of selected face
+    def axis_from_face(self, face, kind):
+        surf = BRepAdaptor_Surface(face)
+        surface_type = surf.GetType()
+
+        ## Hole or Shaft
+        if surface_type == GeomAbs_Cylinder:
+            axis = surf.Cylinder().Axis()
+            centre = self.project_axis(self.face_centre(face),axis)
+            return gp_Ax1(centre, axis.Direction())
+
+        ## Flat Face
+        if surface_type == GeomAbs_Plane and kind == "prismatic":
+            normal = surf.Plane().Axis().Direction()
+            if face.Orientation() == TopAbs_REVERSED:
+                normal.Reverse()
+            return gp_Ax1(self.face_centre(face), normal)
+        
+        return None
+
+    ## Apply joint to face and update tree
+    def set_joint(self, body, face, kind):
+        if body is self.ground_body:
+            self.log("The ground body can't have a motion link")
+            return
+        axis = self.axis_from_face(face, kind)
+        if self.aligned_axis(axis.Direction()) is None:
+            self.log("Only motion links along e1, e2 or e3 are supported for now")
+            return
+        if axis is None:
+            if kind == "revolute":
+                self.log("A revolute link needs a cylindrical face (hole or shaft)")
+            else:
+                self.log("A prismatic link needs a cylindrical or flat face")
+            return
+        body.joint = Joint(kind, axis)
+        self.rebuild_tree()
+        self.log(f"{body.name}: {kind} link set")
+
+        self.draw_joint_axis(body)
+
+    ## Check if axis is aligned with frame (only inertial for now)
+    def aligned_axis(self, d, tol=1e-6):
+        for i, c in enumerate([d.X(), d.Y(), d.Z()], start=1):
+            if abs(abs(c) - 1) < tol:
+                return i, (1 if c > 0 else -1)
+        return None
+
+    ## Find face centre
+    def face_centre(self, face):
+        props = GProp_GProps()
+        brepgprop.SurfaceProperties(face, props)
+        return props.CentreOfMass()
+    
+    ## Create Axis
+    def project_axis(self, point, axis):
+        p = axis.Location()
+        d = gp_Vec(axis.Direction())
+        t = gp_Vec(p, point).Dot(d)
+        return p.Translated(d.Multiplied(t))
+
+    ## Draw joint axis
+    def draw_joint_axis(self, body, half_length=30):
+        ctx = self.display.Context
+        if body.axis_ais is not None:
+            ctx.Remove(body.axis_ais, False)
+            body.axis_ais = None
+        if body.joint is None:
+            ctx.UpdateCurrentViewer()
+            return
+
+        p = body.joint.axis.Location()
+        v = gp_Vec(body.joint.axis.Direction()).Multiplied(half_length)
+        if body.joint.kind == "revolute":
+            start, end = p.Translated(v.Reversed()), p.Translated(v)
+        else:
+            start, end = p, p.Translated(v)
+
+        edge = BRepBuilderAPI_MakeEdge(start, end).Edge()
+        body.axis_ais = self.display.DisplayShape(edge, color = "GREEN", update = True)[0]
+        ctx.Deactivate(body.axis_ais)
+
+    ## Name directions
+    def direction_text(self, d):
+        aligned = self.aligned_axis(d)
+        if aligned is None:
+            return f"({d.X():.2f}, {d.Y():.2f}, {d.Z():.2f})"
+        i, sign = aligned
+        return f"e{i}" if sign > 0 else f"-e{i}"
 
     def make_ground(self, body):
         body.parent = None
         self.ground_body = body
+        if body.joint is not None:
+            self.log(f"{body.name} has a motion link; removed, since ground can't move")
+        body.joint = None
+        self.draw_joint_axis(body)
         self.rebuild_tree()
         frame = gp_Ax2(body.cog, gp_Dir(0,0,1), gp_Dir(1,0,0))
         self.show_ground_frame(frame)
@@ -220,11 +339,6 @@ class MainWindow(QMainWindow):
             # Edit
             edit = menu.addAction("Edit")
             edit.triggered.connect(lambda: self.click_edit_properties(body, label))
-
-            menu.addSeparator()
-
-            # Something
-            placeholder = menu.addAction("Iunno")
             
             # Show context menu
             menu.exec_(self.tree.viewport().mapToGlobal(pos))
@@ -278,28 +392,20 @@ class MainWindow(QMainWindow):
 
     def start_set_parent(self, body):
         self.pending_child = body
-        print("Click new parent for", body.name)
+        self.log(f"Select new parent for {body.name}")
 
     def set_parent(self, body, new_parent):
         if body is self.ground_body:
-            print("The ground body can't have a parent")
+            self.log("The ground body can't have a parent")
             return
         p = new_parent
         while p is not None:
             if p is body:
-                print("Can't parent a body to itself or its own child")
+                self.log("Can't parent a body to itself or its own child")
                 return
             p = p.parent
         body.parent = new_parent
         self.rebuild_tree()
-
-    def take_item(self,item):
-        old_parent = item.parent()
-        if old_parent is None:
-            index = self.tree.indexOfTopLevelItem(item)
-            self.tree.takeTopLevelItem(index)
-        else:
-            old_parent.removeChild(item)
 
     def unparent(self, body):
         body.parent = None
@@ -315,6 +421,7 @@ class MainWindow(QMainWindow):
             return "Unconnected"
         return body.parent.name
 
+    ## Refresh Object Tree
     def rebuild_tree(self):
         self.tree.blockSignals(True)
         self.tree.clear()
@@ -326,6 +433,7 @@ class MainWindow(QMainWindow):
         #self.tree.expandAll()
         self.tree.blockSignals(False)
 
+    ## Update Labels and object text in tree
     def add_body_item(self, body):
         item = QTreeWidgetItem([body.name, self.parent_text(body)])
         item.setData(0, Qt.UserRole, body)
@@ -346,17 +454,28 @@ class MainWindow(QMainWindow):
     def hide_body(self, body):
         if body.ais is not None:
             self.display.Context.Erase(body.ais, True)
+        if body.axis_ais is not None:
+                    self.display.Context.Erase(body.axis_ais, True)
 
     def show_body(self, body):
         if body.ais is not None:
             self.display.Context.Display(body.ais, True)
+        if body.axis_ais is not None:
+            self.display.Context.Display(body.axis_ais, True)
+            self.display.Context.Deactivate(body.axis_ais, True)
 
     def delete_body(self, body):
+        ctx = self.display.Context
+        ctx.ClearSelected(False)
+
         for child in self.children_of(body):
             child.parent = None
         if body.ais is not None:
             self.display.Context.Remove(body.ais, True)
         self.bodies.remove(body)
+
+        if body.axis_ais is not None:
+            self.display.Context.Remove(body.axis_ais, True)
 
         if body is self.ground_body:
             self.ground_body = None
@@ -366,6 +485,9 @@ class MainWindow(QMainWindow):
         
         if self.pending_child is body:
             self.pending_child = None
+        
+        ctx.UpdateCurrentViewer()
+        self.display.View.Redraw()
         self.rebuild_tree()
 
     ## Body finder (for face selection)
@@ -405,19 +527,21 @@ class MainWindow(QMainWindow):
         if not shapes:
             return
         for shape in shapes:
+            if shape.ShapeType() != TopAbs_FACE:
+                continue
             face = topods.Face(shape)
             surf = BRepAdaptor_Surface(face)
             kind = surf.GetType()
             if kind == GeomAbs_Plane:
-                print("plane")
+                print(f"Selected Plane face")
             elif kind == GeomAbs_Cylinder:
-                print("cylinder, radius",surf.Cylinder().Radius())
+                print(f"Selected Cylinder with radius {surf.Cylinder().Radius()}")
             else:
-                print("other surface type")
+                print("Selected unknown face type")
 
             body = self.find_body(face)
             if body is not None:
-                print("on body:", body.name)
+                print(f"Face selected on body: {body.name}")
                 self.tree.setCurrentItem(body.item)
 
     ## Compute Body Properties
@@ -441,7 +565,7 @@ class MainWindow(QMainWindow):
             if body.joint is None:
                 return "Not set"
             d = body.joint.axis.Direction()
-            return f"{body.joint.kind.capitalize()} ({d.X():.2f}, {d.Y():.2f}, {d.Z():.2f})"
+            return f"{body.joint.kind.capitalize()} {self.direction_text(body.joint.axis.Direction())}"
         return ""
 
     def click_edit_properties(self, body, label):
@@ -461,11 +585,12 @@ class Body:
         self.ais = None
         self.item = None
         self.parent = None
+        self.axis_ais = None
 
         # Properties
         self.volume = None
         self.cog = None
-        self.intertia = None
+        self.inertia = None
         self.density = 1.28  # Default PLA g/cm^3
         self.joint = None
 
