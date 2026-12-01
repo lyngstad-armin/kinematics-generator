@@ -216,6 +216,8 @@ class MainWindow(QMainWindow):
         rename = menu.addAction("Rename")
         rename.triggered.connect(lambda: self.on_click_rename(item))
 
+        menu.addSeperator()
+
         # Set Parent
         set_parent = menu.addAction("Set Parent")
         set_parent.triggered.connect(lambda: self.start_set_parent(item))
@@ -224,6 +226,8 @@ class MainWindow(QMainWindow):
         unparent = menu.addAction("Remove Parent")
         unparent.triggered.connect(lambda: self.unparent(item))
 
+        menu.addSeperator()
+
         # Hide
         hide = menu.addAction("Hide Body")
         hide.triggered.connect(lambda: self.hide_body(item))
@@ -231,6 +235,8 @@ class MainWindow(QMainWindow):
         # Show
         show = menu.addAction("Show Body")
         show.triggered.connect(lambda: self.show_body(item))
+
+        menu.addSeperator()
         
         # Delete
         delete_item = menu.addAction("Delete")
