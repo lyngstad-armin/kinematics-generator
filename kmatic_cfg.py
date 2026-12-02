@@ -655,6 +655,7 @@ class MainWindow(QMainWindow):
             if body is not None:
                 print(f"Face selected on body: {body.name}")
                 self.tree.scrollToItem(body.item)
+                self.tree.setCurrentItem(body.item)
                 self.select_for_slider(body)
 
     ## Compute Body Properties
