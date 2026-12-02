@@ -1100,19 +1100,24 @@ def list_to_dir(values):
 def list_to_pnt(values):
     return (gp_Pnt(*values))
 
-app = QApplication(sys.argv)
-window = MainWindow()
-window.show()
-window.viewer.InitDriver()
-window.display = window.viewer._display
-sys.excepthook = handle_error
-window.display.register_select_callback(window.on_face_selected)
 
-# Debug load file
-if len(sys.argv) > 1:
-    try:
-        window.load_step(sys.argv[1])
-    except Exception as e:
-        window.log(f"Could not open {sys.argv[1]}: {e}")
 
-app.exec_()
+
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    window = MainWindow()
+    window.show()
+    window.viewer.InitDriver()
+    window.display = window.viewer._display
+    sys.excepthook = handle_error
+    window.display.register_select_callback(window.on_face_selected)
+
+    # Debug load file
+    if len(sys.argv) > 1:
+        try:
+            window.load_step(sys.argv[1])
+        except Exception as e:
+            window.log(f"Could not open {sys.argv[1]}: {e}")
+
+    app.exec_()
