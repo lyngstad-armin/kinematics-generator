@@ -503,17 +503,21 @@ class MainWindow(QMainWindow):
             self.add_body_item(child)
 
     def hide_body(self, body):
-        if body.ais is not None:
-            self.display.Context.Erase(body.ais, True)
-        if body.axis_ais is not None:
-                    self.display.Context.Erase(body.axis_ais, True)
+        ctx = self.display.Context
+        for ais in (body.ais, body.axis_ais, body.frame_ais):
+            if ais is not None:
+                ctx.Erase(ais, False)
+        ctx.UpdateCurrentViewer()
 
     def show_body(self, body):
+        ctx = self.display.Context
         if body.ais is not None:
-            self.display.Context.Display(body.ais, True)
-        if body.axis_ais is not None:
-            self.display.Context.Display(body.axis_ais, True)
-            self.display.Context.Deactivate(body.axis_ais, True)
+            ctx.Display(body.ais, False)
+        for ais in (body.axis_ais, body.frame_ais):
+            if ais is not None:
+                ctx.Display(ais,False)
+                ctx.Deactive(ais)
+        ctx.UpdateCurrentViewer()
 
     def delete_body(self, body):
         ctx = self.display.Context
@@ -533,6 +537,8 @@ class MainWindow(QMainWindow):
         
         if self.pending_child is body:
             self.pending_child = None
+        if self.pending_orient is not None and self.pending_orient[0] is body:
+            self.pending_orient = None
         if self.slider_body is body:
             self.slider_body = None
             self.joint_slider.setEnabled(False)
@@ -809,6 +815,8 @@ class MainWindow(QMainWindow):
 
     ## Orient the frame
     def orient_frame(self, body, axis_index, face):
+        if body not in self.bodies:
+            return
         d = self.face_direction(face)
         if d is None:
             self.log("Pick a flat or cylindrical face to orient the frame")
