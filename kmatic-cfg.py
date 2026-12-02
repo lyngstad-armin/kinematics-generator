@@ -1,0 +1,1117 @@
+## 3D
+from OCC.Display.backend import load_backend
+load_backend("pyqt5")
+from OCC.Display.qtDisplay import qtViewer3d
+import sys
+import traceback
+import json
+import zipfile
+import os
+import tempfile
+
+# QT Imports
+from PyQt5.QtWidgets import QApplication, QMainWindow
+from PyQt5.QtWidgets import (QLabel, QDockWidget, QTreeWidget, QTreeWidgetItem, QWidget, QVBoxLayout, QPushButton)
+from PyQt5.QtCore import Qt
+from PyQt5.QtCore import pyqtSignal
+from PyQt5.QtWidgets import QHeaderView, QInputDialog, QFileDialog, QMenu, QPlainTextEdit, QSlider, QTreeWidgetItemIterator
+
+## Step Reader Import
+from OCC.Core.STEPCAFControl import STEPCAFControl_Reader
+from OCC.Core.TDocStd import TDocStd_Document
+from OCC.Core.XCAFDoc import XCAFDoc_DocumentTool
+from OCC.Core.TDF import TDF_LabelSequence, TDF_Label
+from OCC.Core.IFSelect import IFSelect_RetDone
+
+## Face handling on selection Imports
+from OCC.Core.TopoDS import topods
+from OCC.Core.BRepAdaptor import BRepAdaptor_Surface
+from OCC.Core.GeomAbs import GeomAbs_Plane, GeomAbs_Cylinder
+from OCC.Core.TopExp import TopExp_Explorer
+from OCC.Core.TopAbs import TopAbs_FACE, TopAbs_REVERSED
+from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+
+## Coordinate trihedron Imports
+from OCC.Core.AIS import AIS_Trihedron
+from OCC.Core.Geom import Geom_Axis2Placement
+from OCC.Core.gp import gp_Ax2, gp_Pnt, gp_Dir, gp_Ax1, gp_Vec
+from OCC.Core.Prs3d import Prs3d_DatumParts_XAxis, Prs3d_DatumParts_YAxis, Prs3d_DatumParts_ZAxis
+from OCC.Core.TCollection import TCollection_ExtendedString
+
+## Volume, Mass and Inertia Imports
+from OCC.Core.GProp import GProp_GProps
+from OCC.Core.BRepGProp import brepgprop
+
+## Imports for log window
+from datetime import datetime
+
+## Preview motion imports
+import math
+from OCC.Core.gp import gp_Trsf
+from OCC.Core.TopLoc import TopLoc_Location
+from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_RGB
+from OCC.Core.Graphic3d import Graphic3d_MaterialAspect, Graphic3d_NOM_PLASTIC
+
+## Read Step Body
+def read_step_bodies(path):
+    doc = TDocStd_Document("step-doc")
+    shape_tool = XCAFDoc_DocumentTool.ShapeTool(doc.Main())
+    reader = STEPCAFControl_Reader()
+    reader.SetNameMode(True)
+    if reader.ReadFile(path) != IFSelect_RetDone:
+        raise RuntimeError(f"Could not read {path}")
+    reader.Transfer(doc)
+
+    bodies = []
+    roots = TDF_LabelSequence()
+    shape_tool.GetFreeShapes(roots)
+    root = roots.Value(1)
+
+    if not shape_tool.IsAssembly(root):
+        return [(root.GetLabelName(), shape_tool.GetShape(root))]
+
+    components = TDF_LabelSequence()
+    shape_tool.GetComponents(root, components)
+    for i in range(1, components.Length() + 1):
+        comp = components.Value(i)
+        name = comp.GetLabelName()
+        if not name:
+            ref = TDF_Label()
+            shape_tool.GetReferredShape(comp, ref)
+            name = ref.GetLabelName()
+        bodies.append((name, shape_tool.GetShape(comp)))
+    return bodies
+
+## Custom subclass to interrupt for context menu in the 3d viewer
+class Viewer(qtViewer3d):
+    right_clicked = pyqtSignal(object)
+
+    ## Click detection and transparency
+    def mousePressEvent(self, event):
+        if event.button() == Qt.RightButton:
+            self.right_press_pos = event.pos()
+        super().mousePressEvent(event)
+
+    ## Click release and context menu 
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        if event.button() == Qt.RightButton:
+            moved = (event.pos() - self.right_press_pos).manhattanLength()
+            if moved < 5:
+                self.right_clicked.emit(event.pos())
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+
+        ## Main Window
+        super().__init__()
+        self.setWindowTitle("Kinematic Configurer - Alpha 0.0 Build")
+        self.resize(1200,800)
+
+        ## File menu
+        file_menu = self.menuBar().addMenu("File")
+        open_action = file_menu.addAction("Open STEP...")
+        open_action.triggered.connect(self.on_open_step)
+
+        file_menu.addSeparator()
+
+        save_action = file_menu.addAction("Save Project...")
+        save_action.triggered.connect(self.on_save_project)
+
+        open_action = file_menu.addAction("Load Project...")
+        open_action.triggered.connect(self.on_open_project)
+
+        file_menu.addSeparator()
+
+        exit_action = file_menu.addAction("Exit")
+        exit_action.triggered.connect(self.close)
+
+        ## Define 3D view
+        self.viewer = Viewer(self)
+        self.viewer.right_clicked.connect(self.on_viewer_menu)
+        self.setCentralWidget(self.viewer)
+
+        ## Define the tree
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Body", "Parent"])
+        header = self.tree.header()
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.tree.expandAll()
+        self.tree.itemClicked.connect(self.on_tree_click)
+
+        ## Tree context menu
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self.on_tree_menu)
+        self.tree.itemChanged.connect(self.on_item_changed)
+
+        ## Joint Slider Panel
+        panel = QWidget()
+        self.joint_slider = QSlider(Qt.Horizontal)
+        self.joint_slider.setEnabled(False)
+        self.joint_slider.valueChanged.connect(self.on_joint_slider)
+        layout = QVBoxLayout(panel)
+        reset = QPushButton("Reset Pose")
+        reset.clicked.connect(self.reset_pose)
+        layout.addWidget(self.tree)
+        layout.addWidget(reset)
+        layout.addWidget(self.joint_slider)
+
+        ## Message log
+        self.log_box = QPlainTextEdit()
+        self.log_box.setReadOnly(True)
+        self.log_box.setMaximumBlockCount(200)
+
+        log_dock = QDockWidget("Log", self)
+        log_dock.setWidget(self.log_box)
+        self.addDockWidget(Qt.BottomDockWidgetArea, log_dock)
+
+        dock = QDockWidget("Object Tree", self)
+        dock.setWidget(panel)
+        self.addDockWidget(Qt.LeftDockWidgetArea, dock)
+        self.setCorner(Qt.BottomLeftCorner, Qt.LeftDockWidgetArea)
+        line = self.log_box.fontMetrics().lineSpacing()
+        margins = 2*self.log_box.frameWidth() + 2*int(self.log_box.document().documentMargin())
+        self.log_box.setFixedHeight(3 * line + margins)
+
+        ## Initial values
+        self.pending_child = None
+        self.bodies = []
+        self.ground_body = None
+        self.ground_trihedron = None
+        self.slider_body = None
+        self.pending_orient = None
+        self.step_bytes = None
+    
+    ## Print to log widget
+    def log(self, message):
+        self.log_box.appendPlainText(f"[{datetime.now():%H:%M:%S}]: {message}")
+
+    ## Context menu in 3D view
+    def on_viewer_menu(self, pos):
+        ctx = self.display.Context
+        if not ctx.HasDetected():
+            return
+        shape = ctx.DetectedShape()
+        if shape.ShapeType() != TopAbs_FACE:
+            return
+        face = topods.Face(shape)
+        body = self.find_body(face)
+        
+        menu = QMenu(self)
+        if body is not None:
+            self.log(f"Face on body {body.name} selected") 
+
+            # Revolute selector
+            set_rotation = menu.addAction("Set Revolute Joint")
+            set_rotation.triggered.connect(lambda: self.set_joint(body, face, "revolute"))
+
+            # Prismatic selector
+            set_extension = menu.addAction("Set Prismatic Joint")
+            set_extension.triggered.connect(lambda: self.set_joint(body, face, "prismatic"))
+
+            menu.addSeparator()
+
+            # Make Ground/Inertial Selector
+            make_ground = menu.addAction("Set as body as ground")
+            make_ground.triggered.connect(lambda: self.make_ground(body))
+
+            menu.addSeparator()
+
+            # Reorient frame
+            orient_menu = menu.addMenu("Orient Frame")
+            closest = orient_menu.addAction("Closest Axis")
+            closest.triggered.connect(lambda: self.start_orient(body, None))
+            orient_menu.addSeparator()
+            for i in (1,2,3):
+                a = orient_menu.addAction(f"Axis {i}")
+                a.triggered.connect(lambda checked = False, i=i: self.start_orient(body, i))
+
+            menu.exec_(self.viewer.mapToGlobal(pos))
+
+    ## Text helper
+    def set_bold(self, item, bold):
+        font = item.font(0)
+        font.setBold(bold)
+        item.setFont(0, font)
+
+    ## Find axis of selected face
+    def axis_from_face(self, face, kind):
+        surf = BRepAdaptor_Surface(face)
+        surface_type = surf.GetType()
+
+        ## Hole or Shaft
+        if surface_type == GeomAbs_Cylinder:
+            axis = surf.Cylinder().Axis()
+            centre = self.project_axis(self.face_centre(face),axis)
+            return gp_Ax1(centre, axis.Direction())
+
+        ## Flat Face
+        if surface_type == GeomAbs_Plane and kind == "prismatic":
+            normal = surf.Plane().Axis().Direction()
+            if face.Orientation() == TopAbs_REVERSED:
+                normal.Reverse()
+            return gp_Ax1(self.face_centre(face), normal)
+        
+        return None
+
+    ## Apply joint to face and update tree
+    def set_joint(self, body, face, kind):
+        if body is self.ground_body:
+            self.log("The ground body can't have a motion link")
+            return
+        axis = self.axis_from_face(face, kind)
+        if axis is None:
+            if kind == "revolute":
+                self.log("A revolute link needs a cylindrical face (hole or shaft)")
+            else:
+                self.log("A prismatic link needs a cylindrical or flat face")
+            return
+        if self.aligned_axis(axis.Direction(), self.body_frame(body)) is None:
+                    self.log("Only motion links along the body frame's e1, e2 or e3 are supported for now")
+                    return
+        
+        body.joint = Joint(kind, axis)
+        self.rebuild_tree()
+        self.log(f"{body.name}: {kind} link set")
+
+        self.draw_joint_axis(body)
+
+    ## Check if axis is aligned with frame (only inertial for now)
+    def aligned_axis(self, d, frame, tol=1e-6):
+        components = [d.Dot(frame.XDirection()), d.Dot(frame.YDirection()), d.Dot(frame.Direction())]
+        for i, c in enumerate(components, start = 1):
+            if abs(abs(c) -1) < tol:
+                return i, (1 if c > 0 else -1)
+        return None
+
+    ## Find face centre
+    def face_centre(self, face):
+        props = GProp_GProps()
+        brepgprop.SurfaceProperties(face, props)
+        return props.CentreOfMass()
+    
+    ## Create Axis
+    def project_axis(self, point, axis):
+        p = axis.Location()
+        d = gp_Vec(axis.Direction())
+        t = gp_Vec(p, point).Dot(d)
+        return p.Translated(d.Multiplied(t))
+
+    ## Draw joint axis
+    def draw_joint_axis(self, body, half_length=30):
+        ctx = self.display.Context
+        if body.axis_ais is not None:
+            ctx.Remove(body.axis_ais, False)
+            body.axis_ais = None
+        if body.joint is None:
+            ctx.UpdateCurrentViewer()
+            return
+
+        p = body.joint.axis.Location()
+        v = gp_Vec(body.joint.axis.Direction()).Multiplied(half_length)
+        if body.joint.kind == "revolute":
+            start, end = p.Translated(v.Reversed()), p.Translated(v)
+        else:
+            start, end = p, p.Translated(v)
+
+        edge = BRepBuilderAPI_MakeEdge(start, end).Edge()
+        body.axis_ais = self.display.DisplayShape(edge, color = "GREEN", update = True)[0]
+        ctx.Deactivate(body.axis_ais)
+
+    ## Name directions
+    def direction_text(self, body):
+        d = body.joint.axis.Direction()
+        aligned = self.aligned_axis(d, self.body_frame(body))
+        if aligned is None:
+            return f"({d.X():.2f}, {d.Y():.2f}, {d.Z():.2f})"
+        i, sign = aligned
+        return f"e{i}" if sign > 0 else f"-e{i}"
+
+    ## Ground body
+    def make_ground(self, body):
+        old_ground = self.ground_body
+        self.ground_body = body
+        body.parent = None
+        if body.joint is not None:
+            self.log(f"{body.name} has a motion link; removed, since ground can't move")
+        body.joint = None
+        self.update_positions()
+        if self.slider_body is body:
+            self.select_for_slider(body)
+        self.draw_joint_axis(body)
+        self.rebuild_tree()
+        if old_ground is not None:
+            self.draw_body_frame(old_ground)
+        self.draw_body_frame(body)
+
+    ## Selecting bodies in the tree
+    def on_tree_click(self, item, column):
+
+        ## Handles setting parent functionality
+        if self.pending_child is not None:
+            new_parent = item.data(0, Qt.UserRole)
+            if new_parent is not None:
+                self.set_parent(self.pending_child, new_parent)
+            self.pending_child = None
+            return
+
+        body = item.data(0, Qt.UserRole)
+        self.select_for_slider(body)
+
+        if body is None or body.ais is None:
+            return
+        ctx = self.display.Context
+        ctx.ClearSelected(False)
+        ctx.SetSelected(body.ais,True)
+
+    ## Tree context menu
+    def on_tree_menu(self, pos):
+        
+        ## Retrieve selected item
+        item = self.tree.itemAt(pos)
+        if item is None:
+            return
+        body = item.data(0, Qt.UserRole)
+        if body is None:
+            return
+
+        # Define context menu
+        menu = QMenu(self)
+
+        ## Property Level Context Menu
+        if item.data(0, Qt.UserRole + 1 ) != "body":
+            label = item.data(0, Qt.UserRole + 1)
+
+            # Edit
+            if label in ("Mass", "Limit min", "Limit max"):
+                edit = menu.addAction("Edit")
+                edit.triggered.connect(lambda: self.click_edit_properties(body, label))
+
+            if label == "Motion Link":
+                flip_axis = menu.addAction("Flip Axis")
+                flip_axis.triggered.connect(lambda: self.flip_axis(body))
+                flip_axis.setEnabled(body.joint is not None)
+
+                menu.addSeparator()
+
+                clear_motion_link = menu.addAction("Clear Motion Link")
+                clear_motion_link.triggered.connect(lambda: self.clear_joint(body))
+                clear_motion_link.setEnabled(body.joint is not None)
+
+            # Show context menu
+            menu.exec_(self.tree.viewport().mapToGlobal(pos))
+            return
+
+        ## Body Level Context Menu
+
+        # Rename trigger
+        rename = menu.addAction("Rename")
+        rename.triggered.connect(lambda: self.on_click_rename(item))
+
+        menu.addSeparator()
+
+        # Set Parent
+        set_parent = menu.addAction("Set Parent")
+        set_parent.triggered.connect(lambda: self.start_set_parent(body))
+
+        # Remove Parent
+        unparent = menu.addAction("Remove Parent")
+        unparent.triggered.connect(lambda: self.unparent(body))
+
+        menu.addSeparator()
+
+        # Hide
+        hide = menu.addAction("Hide Body")
+        hide.triggered.connect(lambda: self.hide_body(body))
+
+        # Show
+        show = menu.addAction("Show Body")
+        show.triggered.connect(lambda: self.show_body(body))
+
+        menu.addSeparator()
+        
+        # Delete
+        delete_item = menu.addAction("Delete")
+        delete_item.triggered.connect(lambda: self.delete_body(body))
+
+        # Show context menu
+        menu.exec_(self.tree.viewport().mapToGlobal(pos))
+
+    def on_item_changed(self, item, column):
+        if item.data(0, Qt.UserRole + 1) != "body":
+            return
+        body = item.data(0, Qt.UserRole)
+        if body is not None and column == 0:
+            body.name = item.text(0)
+
+    def on_click_rename(self, item):
+        item.setFlags(item.flags() | Qt.ItemIsEditable)
+        self.tree.editItem(item,0)
+
+    def start_set_parent(self, body):
+        self.pending_child = body
+        self.log(f"Select new parent for {body.name}")
+
+    def set_parent(self, body, new_parent):
+        if body is self.ground_body:
+            self.log("The ground body can't have a parent")
+            return
+        p = new_parent
+        while p is not None:
+            if p is body:
+                self.log("Can't parent a body to itself or its own child")
+                return
+            p = p.parent
+        body.parent = new_parent
+        self.rebuild_tree()
+
+    def unparent(self, body):
+        body.parent = None
+        self.rebuild_tree()
+
+    def children_of(self, body):
+        return [b for b in self.bodies if b.parent is body]
+
+    def parent_text(self, body):
+        if body is self.ground_body:
+            return "Ground"
+        if body.parent is None:
+            return "Unconnected"
+        return body.parent.name
+
+    ## Refresh Object Tree
+    def rebuild_tree(self):
+        expanded = self.expanded_keys()
+        self.tree.blockSignals(True)
+        self.tree.clear()
+        if self.ground_body is not None:
+            self.add_body_item(self.ground_body)
+        for body in self.bodies:
+            if body.parent is None and body is not self.ground_body:
+                self.add_body_item(body)
+        for item in self.all_items():
+            if self.item_key(item) in expanded:
+                item.setExpanded(True)
+        self.tree.blockSignals(False)
+
+    ## Update Labels and object text in tree
+    def add_body_item(self, body):
+        item = QTreeWidgetItem([body.name, self.parent_text(body)])
+        item.setData(0, Qt.UserRole, body)
+        body.item = item
+        self.tree.addTopLevelItem(item)
+
+        ## ChildLevel for tree view (Inertia, Mass, Axis of Rotation)
+        item.setData(0, Qt.UserRole + 1, "body")
+        for label in ["Mass", "Motion Link"]:
+            prop = QTreeWidgetItem(item, [label, self.property_text(body, label)])
+            prop.setData(0, Qt.UserRole, body)
+            prop.setData(0, Qt.UserRole + 1 , label)
+        
+            ## Sublevel under motion link (limits)
+            if label == "Motion Link" and body.joint is not None:
+                symbol = "θ" if body.joint.kind == "revolute" else "d"
+                for limit, name in [("Limit min", f"{symbol} min"), ("Limit max", f"{symbol} max")]:
+                    sub = QTreeWidgetItem(prop, [name, self.property_text(body, limit)])
+                    sub.setData(0, Qt.UserRole, body)
+                    sub.setData(0, Qt.UserRole + 1, limit)
+        
+        if body is self.ground_body:
+            self.set_bold(item, True)
+        for child in self.children_of(body):
+            self.add_body_item(child)
+
+    def hide_body(self, body):
+        ctx = self.display.Context
+        for ais in (body.ais, body.axis_ais, body.frame_ais):
+            if ais is not None:
+                ctx.Erase(ais, False)
+        ctx.UpdateCurrentViewer()
+
+    def show_body(self, body):
+        ctx = self.display.Context
+        if body.ais is not None:
+            ctx.Display(body.ais, False)
+        for ais in (body.axis_ais, body.frame_ais):
+            if ais is not None:
+                ctx.Display(ais,False)
+                ctx.Deactivate(ais)
+        ctx.UpdateCurrentViewer()
+
+    def delete_body(self, body):
+        ctx = self.display.Context
+        ctx.ClearSelected(False)
+
+        for child in self.children_of(body):
+            child.parent = None
+        if body.ais is not None:
+            self.display.Context.Remove(body.ais, True)
+        self.bodies.remove(body)
+
+        if body.axis_ais is not None:
+            self.display.Context.Remove(body.axis_ais, True)
+
+        if body.frame_ais is not None:
+            self.display.Context.Remove(body.frame_ais, True)
+        
+        if self.pending_child is body:
+            self.pending_child = None
+        if self.pending_orient is not None and self.pending_orient[0] is body:
+            self.pending_orient = None
+        if self.slider_body is body:
+            self.slider_body = None
+            self.joint_slider.setEnabled(False)
+        if body is self.ground_body:
+            self.ground_body = None
+
+        ctx.UpdateCurrentViewer()
+        self.display.View.Redraw()
+        self.rebuild_tree()
+
+    ## Body finder (for face selection)
+    def find_body(self,face):
+        # Exact match, works for bodies with Identity transformation
+        for body in self.bodies:
+            for f in self.faces_of(body):
+                if f.IsSame(face):
+                    return body
+                
+        # Same face, ignorig position
+        candidates = [b for b in self.bodies if any(f.IsPartner(face) for f in self.faces_of(b))]
+        if len(candidates) == 0:
+            return
+        if len(candidates) == 1:
+            return candidates[0]
+
+        # Several identical parts
+        target = self.face_centre(face)
+        def distance(body):
+            return min(self.face_centre(f).Transformed(body.world_trsf).Distance(target) for f in self.faces_of(body) if f.IsPartner(face))
+        return min(candidates, key=distance)
+
+    ## STEP Loading sequence
+    def load_step(self,path):
+        parts = read_step_bodies(path)
+        self.clear_scene()
+        with open(path, "rb") as f:
+            self.step_bytes = f.read()
+        for i, (name, shape) in enumerate(parts):
+            body = Body(name or "Unnamed")
+            body.index = i
+            body.source_name = name
+            body.shape = shape
+            self.compute_properties(body)
+            self.draw_body_frame(body)
+            body.ais = self.display.DisplayShape(shape, update = False)[0]
+            self.bodies.append(body)
+
+            # Display settings
+            # should make a preferences tab.
+            self.display.Context.SetMaterial(body.ais, Graphic3d_MaterialAspect(Graphic3d_NOM_PLASTIC), False)
+            self.display.Context.SetTransparency(body.ais, 0.1, False)   # 0 = solid, 1 = invisible
+            colour = Quantity_Color(0.16, 0.22, 0.07, Quantity_TOC_RGB)
+            self.display.Context.SetColor(body.ais, colour, False)
+        self.rebuild_tree()
+        self.display.FitAll()
+        self.display.SetSelectionModeFace()
+
+    ## STEP file browser
+    def on_open_step(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Open Step file", "", "STEP files (*.step *.stp)")
+        if not path:
+            return
+        try:
+            self.load_step(path)
+        except Exception as e:
+            self.log(f"Could not open {path}: {e}")
+
+    ## STEP face selector
+    def on_face_selected(self,shapes,*args):
+        if not shapes:
+            return
+        for shape in shapes:
+            if shape.ShapeType() != TopAbs_FACE:
+                continue
+            face = topods.Face(shape)
+
+            if self.pending_orient is not None:
+                body, axis_index = self.pending_orient
+                self.pending_orient = None
+                self.orient_frame(body, axis_index, face)
+                return
+
+            surf = BRepAdaptor_Surface(face)
+            kind = surf.GetType()
+            if kind == GeomAbs_Plane:
+                print(f"Selected Plane face")
+            elif kind == GeomAbs_Cylinder:
+                print(f"Selected Cylinder with radius {surf.Cylinder().Radius()}")
+            else:
+                print("Selected unknown face type")
+
+            body = self.find_body(face)
+            if body is not None:
+                print(f"Face selected on body: {body.name}")
+                self.tree.scrollToItem(body.item)
+                self.select_for_slider(body)
+
+    ## Compute Body Properties
+    def compute_properties(self, body):
+        props = GProp_GProps()
+        brepgprop.VolumeProperties(body.shape,props)
+        body.volume = props.Mass()
+        body.cog = props.CentreOfMass()
+        body.inertia = props.MatrixOfInertia()
+
+    ## Write propery text in subs of tree
+    def property_text(self, body, label):
+        if label == "Mass":
+            mass = body.volume * body.density * 1e-3
+            return f"{mass:.2f}g"
+        if label == "Inertia":
+            m = body.inertia
+            k = body.density * 1e-3
+            return (f"Ixx {m.Value(1,1)*k:.1f}  Iyy {m.Value(2,2)*k:.1f}  "
+                    f"Izz {m.Value(3,3)*k:.1f} g·mm^2")
+        if label == "Motion Link":
+            if body.joint is None:
+                return "Not set"
+            d = body.joint.axis.Direction()
+            return f"{body.joint.kind.capitalize()} {self.direction_text(body)}"
+        if label in ("Limit min", "Limit max"):
+            j = body.joint
+            value = j.min if label == "Limit min" else j.max
+            unit = "°" if j.kind == "revolute" else "mm"
+            return f"{value:.1f}{unit}"
+        return ""
+
+    ## Edit properties
+    def click_edit_properties(self, body, label):
+        if label == "Mass":
+            current = body.volume * body.density * 1e-3
+            value, ok = QInputDialog.getDouble(
+                self, "Edit mass", f"Mass of {body.name} [g]:", current, 0 , 1e12, 2)
+            if ok and body.volume > 0:
+                body.density = value / (body.volume * 1e-3)
+                self.rebuild_tree()
+        elif label in ("Limit min", "Limit max"):
+            j = body.joint
+            unit = "°" if j.kind == "revolute" else "mm"
+            current = j.min if label == "Limit min" else j.max
+            value, ok = QInputDialog.getDouble(
+                self, "Edit Limit", f"{label} [{unit}]:", current, -1e6, 1e6, 1)
+            if not ok:
+                return
+            if (label == "Limit min" and value >= j.max) or (label == "Limit max" and value <= j.min):
+                self.log("Min must be smaller than max")
+                return
+            if label == "Limit min":
+                j.min = value
+            else:
+                j.max = value
+            j.value = max(j.min, min(j.value, j.max))
+            self.update_positions()
+            if self.slider_body is body:
+                self.select_for_slider(body)
+            self.rebuild_tree()
+
+    ## Slider select
+    def select_for_slider(self, body):
+        self.slider_body = body
+        s = self.joint_slider
+        if body.joint is None:
+            s.setEnabled(False)
+            return
+        s.blockSignals(True)
+        s.setRange(int(body.joint.min), int(body.joint.max))
+        s.setValue(int(body.joint.value))
+        s.blockSignals(False)
+        s.setEnabled(True)
+
+    ## On joint slider
+    def on_joint_slider(self,value):
+        if self.slider_body is None or self.slider_body.joint is None:
+            return
+        self.slider_body.joint.value = value
+        self.update_positions()
+
+    ## Joint to transformation
+    def joint_trsf(self, joint):
+        t = gp_Trsf()
+        if joint is None:
+            return t
+        if joint.kind == "revolute":
+            t.SetRotation(joint.axis, math.radians(joint.value))
+        elif joint.kind == "prismatic":
+            t.SetTranslation(gp_Vec(joint.axis.Direction()).Multiplied(joint.value))
+        return t
+
+    ## Update body positions
+    def update_positions(self):
+        for body in self.bodies:
+            if body.parent is None:
+                self.place_body(body, gp_Trsf())
+        self.display.Context.UpdateCurrentViewer()
+
+    ## Transform / place bodies
+    def place_body(self, body, parent_world):
+        world = parent_world.Multiplied(self.joint_trsf(body.joint))
+        body.world_trsf = world
+        ctx = self.display.Context
+        if body.ais is not None:
+            ctx.SetLocation(body.ais, TopLoc_Location(world))
+        if body.axis_ais is not None:
+            ctx.SetLocation(body.axis_ais, TopLoc_Location(parent_world))
+        for child in self.children_of(body):
+            self.place_body(child, world)
+        if body.frame_ais is not None:
+            ctx.SetLocation(body.frame_ais, TopLoc_Location(world))
+
+    ## Reset Pose
+    def reset_pose(self):
+        for body in self.bodies:
+            if body.joint is not None:
+                body.joint.value = 0.0
+        self.update_positions()
+        if self.slider_body is not None:
+            self.select_for_slider(self.slider_body)
+
+    ## Clear Motion Link
+    def clear_joint(self, body):
+        if body.joint is None:
+            return
+        body.joint = None
+        self.draw_joint_axis(body)
+        self.update_positions()
+        if self.slider_body is body:
+            self.select_for_slider(body)
+        self.rebuild_tree()
+        self.log(f"{body.name}: motion link cleared")
+
+    ## Flip motion link axis
+    def flip_axis(self, body):
+        if body.joint is None:
+            return
+        body.joint.axis.Reverse()
+        body.joint.min, body.joint.max = -body.joint.max, -body.joint.min
+        body.joint.value = - body.joint.value
+        self.draw_joint_axis(body)
+        self.update_positions()
+        if self.slider_body is body:
+            self.select_for_slider(body)
+        self.rebuild_tree()
+        self.log(f"{body.name}: motion link flipped")
+
+    ## Make trihedron for bodyframes
+    def make_trihedron(self, frame, size):
+        trihedron = AIS_Trihedron(Geom_Axis2Placement(frame))
+        trihedron.SetSize(size)
+        trihedron.SetLabel(Prs3d_DatumParts_XAxis, TCollection_ExtendedString("1"))
+        trihedron.SetLabel(Prs3d_DatumParts_YAxis, TCollection_ExtendedString("2"))
+        trihedron.SetLabel(Prs3d_DatumParts_ZAxis, TCollection_ExtendedString("3"))
+        return trihedron
+
+    ## Build body frame
+    def body_frame(self, body):
+        return gp_Ax2(body.cog, body.frame_z, body.frame_x)
+
+    ## Draw body frames
+    def draw_body_frame(self, body):
+        ctx = self.display.Context
+        if body.frame_ais is not None:
+            ctx.Remove(body.frame_ais, False)
+        size = 60 if body is self.ground_body else 25
+        body.frame_ais = self.make_trihedron(self.body_frame(body), size)
+        ctx.Display(body.frame_ais, False)
+        ctx.Deactivate(body.frame_ais)
+        self.display.Context.UpdateCurrentViewer()
+
+    ## Clear scene
+    def clear_scene(self):
+        self.display.Context.RemoveAll(False)
+        self.bodies = []
+        self.ground_body = None
+        self.pending_child = None
+        self.pending_orient = None
+        self.slider_body = None
+        self.joint_slider.setEnabled(False)
+
+    ## Find direction on a face
+    def face_direction(self, face):
+        surf = BRepAdaptor_Surface(face)
+        surface_type = surf.GetType()
+        if surface_type == GeomAbs_Plane:
+            d = surf.Plane().Axis().Direction()
+            if face.Orientation() == TopAbs_REVERSED:
+                d.Reverse()
+            return d
+        if surface_type == GeomAbs_Cylinder:
+            return surf.Cylinder().Axis().Direction()
+        return None
+
+    ## Orient the frame
+    def orient_frame(self, body, axis_index, face):
+        if body not in self.bodies:
+            return
+        d = self.face_direction(face)
+        if d is None:
+            self.log("Pick a flat or cylindrical face to orient the frame")
+            return
+
+        frame = self.body_frame(body)
+        axes = {1: frame.XDirection(), 2: frame.YDirection(), 3: frame.Direction()}
+
+        ## Closest Axis
+        if axis_index is None:
+            axis_index = max(axes, key=lambda i: axes[i].Dot(d))
+
+        a = axes[axis_index]
+        angle = a.Angle(d)
+        if angle < 1e-9:
+            self.log(f"{body.name}: axis {axis_index} already points along the face")
+            return
+        if abs(angle - math.pi) < 1e-9:
+            turn_dir = axes[2 if axis_index == 1 else 1]
+        else:
+            turn_dir = a.Crossed(d)
+
+        frame.Rotate(gp_Ax1(frame.Location(), turn_dir), angle)
+        body.frame_z = frame.Direction()
+        body.frame_x = frame.XDirection()
+
+        self.draw_body_frame(body)
+        self.log(f"{body.name}: frame axis {axis_index} oriented along face")
+
+        if body.joint is not None and self.aligned_axis(body.joint.axis.Direction(), self.body_frame(body)) is None:
+            self.log(f"Warning: {body.name}'s motion link is no longer along a frame axis")
+        self.rebuild_tree()
+
+    ## Start orienting frame
+    def start_orient(self, body, axis_index):
+        self.reset_pose()
+        self.pending_orient = (body,axis_index)
+        which = "the closest axis" if axis_index is None else f"axis {axis_index}"
+        self.log(f"Click a face to orient {which} of {body.name}")
+
+    ## Log what tree entries represent
+    def item_key(self, item):
+        return(item.data(0, Qt.UserRole), item.data(0, Qt.UserRole + 1))
+    
+    ## Check every item in the tree
+    def all_items(self):
+        items = []
+        it = QTreeWidgetItemIterator(self.tree)
+        while it.value():
+            items.append(it.value())
+            it += 1
+        return items
+    
+    ## Key items that are expanded
+    def expanded_keys(self):
+        return {self.item_key(item) for item in self.all_items() if item.isExpanded()}
+
+    ## Pack body to dict
+    def body_to_dict(self, body):
+        data = {
+            "index" : body.index,
+            "source_name" : body.source_name,
+            "name" : body.name,
+            "parent" : body.parent.index if body.parent is not None else None,
+            "density" : body.density,
+            "frame_z" : dir_to_list(body.frame_z),
+            "frame_x" : dir_to_list(body.frame_x),
+            "joint" : None,
+        }
+        if body.joint is not None:
+            j = body.joint
+            data["joint"] = {
+                "kind" : j.kind,
+                "point" : pnt_to_list(j.axis.Location()),
+                "direction" : dir_to_list(j.axis.Direction()),
+                "min" : j.min,
+                "max" : j.max,
+            }
+        return data
+
+    ## Pack project to dict
+    def project_to_dict(self):
+        return {
+            "format" : 1,
+            "ground" : self.ground_body.index if self.ground_body is not None else None,
+            "bodies" : [self.body_to_dict(b) for b in self.bodies],
+        }
+
+    ## Save project
+    def on_save_project(self):
+        if self.step_bytes is None:
+            self.log("Nothing to save: load a STEP file first")
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Save project", "", "Kinematics Project (*.kin)")
+        if not path:
+            return
+        if not path.endswith(".kin"):
+            path += ".kin"
+
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("model.step", self.step_bytes)
+            z.writestr("project.json", json.dumps(self.project_to_dict(), indent = 2))
+        self.log(f"Project saved to {path}")
+
+    ## Open saved project
+    def on_open_project(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Open Project", "", "Kinematics Project (*.kin)")
+        if not path:
+            return
+        try:
+            with zipfile.ZipFile(path,"r") as z:
+                data = json.loads(z.read("project.json"))
+                step_bytes = z.read("model.step")
+        except Exception as e:
+            self.log(f"Could not open {path} : {e}")
+            return
+
+        if data.get("format") != 1:
+            self.log(f"Unsupported project format: {data.get('format')}")
+            return
+
+        ## Step reader needs a real file, make temp
+        fd, tmp_path = tempfile.mkstemp(suffix=".step")
+        with os.fdopen(fd, "wb") as f:
+            f.write(step_bytes)
+        try:
+            self.load_step(tmp_path)
+        except Exception as e:
+            self.log(f"Could not load the model in {path} : {e}")
+            return
+        finally:
+            os.remove(tmp_path)
+
+        self.apply_project(data)
+        self.log(f"Project opened from {path}")
+
+    ## Apply data to loaded file
+    def apply_project(self, data):
+
+        saved_indices = {bd["index"] for bd in data["bodies"]}
+        for body in list(self.bodies):
+            if body.index not in saved_indices:
+                self.delete_body(body)
+
+        by_index = {b.index: b for b in self.bodies}
+        
+        # Pass 1, create bodies
+        for bd in data["bodies"]:
+            body = by_index.get(bd["index"])
+            if body is None or body.source_name != bd["source_name"]:
+                self.log(f"Warning: saved body {bd['index']} ({bd['source_name']}) doesn't match the model")
+                continue
+            body.name = bd["name"]
+            body.density = bd["density"]
+            body.frame_z = list_to_dir(bd["frame_z"])
+            body.frame_x = list_to_dir(bd["frame_x"])
+            j = bd["joint"]
+            if j is not None:
+                axis = gp_Ax1(list_to_pnt(j["point"]),list_to_dir(j["direction"]))
+                body.joint = Joint(j["kind"], axis)
+                body.joint.min, body.joint.max = j["min"], j["max"]
+        # Pass 2, add parents
+        for bd in data["bodies"]:
+            body = by_index.get(bd["index"])
+            if body is not None and bd["parent"] is not None:
+                body.parent = by_index.get(bd["parent"])
+
+        if data["ground"] is not None:
+            self.ground_body = by_index.get(data["ground"])
+        for body in self.bodies:
+            self.draw_body_frame(body)
+            self.draw_joint_axis(body)
+        self.rebuild_tree()
+        self.update_positions()
+
+    ## List a bodies faces
+    def faces_of(self, body):
+        faces = []
+        exp = TopExp_Explorer(body.shape, TopAbs_FACE)
+        while exp.More():
+            faces.append(topods.Face(exp.Current()))
+            exp.Next()
+        return faces
+    
+class Body:
+    def __init__(self,name):
+        self.name = name
+        self.shape = None
+        self.ais = None
+        self.item = None
+        self.parent = None
+        self.axis_ais = None
+
+        # Properties
+        self.volume = None
+        self.cog = None
+        self.inertia = None
+        self.density = 1.28  # Default PLA g/cm^3
+        self.joint = None
+
+        # Frame
+        self.frame_z = gp_Dir(0,0,1)
+        self.frame_x = gp_Dir(1,0,0)
+        self.frame_ais = None
+
+        # Save state
+        self.index = None
+        self.source_name = None
+
+        # Transform
+        self.world_trsf = gp_Trsf()
+
+class Joint:
+    def __init__(self, kind, axis):
+        self.kind = kind
+        self.axis = axis
+        self.value = 0.0
+
+        if kind == "revolute":
+            self.min, self.max = -180.0, 180.0
+        else:
+            self.min, self.max = -100.0, 100.0
+
+# Prevent crashed and handle errors in the log window
+def handle_error(exc_type, exc, tb):
+    traceback.print_exception(exc_type, exc, tb)
+    window.log(f"Error: {exc}")
+
+# Pack direction vectors
+def dir_to_list(d):
+    return [d.X(), d.Y(), d.Z()]
+
+# Pack points
+def pnt_to_list(p):
+    return [p.X(), p.Y(), p.Z()]
+
+# Unpack direction vectors
+def list_to_dir(values):
+    return (gp_Dir(*values))
+
+# Unpack points
+def list_to_pnt(values):
+    return (gp_Pnt(*values))
+
+app = QApplication(sys.argv)
+window = MainWindow()
+window.show()
+window.viewer.InitDriver()
+window.display = window.viewer._display
+sys.excepthook = handle_error
+window.display.register_select_callback(window.on_face_selected)
+
+# Debug load file
+if len(sys.argv) > 1:
+    try:
+        window.load_step(sys.argv[1])
+    except Exception as e:
+        window.log(f"Could not open {sys.argv[1]}: {e}")
+
+app.exec_()
