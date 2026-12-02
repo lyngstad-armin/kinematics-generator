@@ -4,6 +4,10 @@ load_backend("pyqt5")
 from OCC.Display.qtDisplay import qtViewer3d
 import sys
 import traceback
+import json
+import zipfile
+import os
+import tempfile
 
 # QT Imports
 from PyQt5.QtWidgets import QApplication, QMainWindow
@@ -110,6 +114,19 @@ class MainWindow(QMainWindow):
         open_action = file_menu.addAction("Open STEP...")
         open_action.triggered.connect(self.on_open_step)
 
+        file_menu.addSeparator()
+
+        save_action = file_menu.addAction("Save Project...")
+        save_action.triggered.connect(self.on_save_project)
+
+        open_action = file_menu.addAction("Load Project...")
+        open_action.triggered.connect(self.on_open_project)
+
+        file_menu.addSeparator()
+
+        exit_action = file_menu.addAction("Exit")
+        exit_action.triggered.connect(self.close)
+
         ## Define 3D view
         self.viewer = Viewer(self)
         self.viewer.right_clicked.connect(self.on_viewer_menu)
@@ -165,6 +182,7 @@ class MainWindow(QMainWindow):
         self.ground_trihedron = None
         self.slider_body = None
         self.pending_orient = None
+        self.step_bytes = None
     
     ## Print to log widget
     def log(self, message):
@@ -554,20 +572,35 @@ class MainWindow(QMainWindow):
 
     ## Body finder (for face selection)
     def find_body(self,face):
+        # Exact match, works for bodies with Identity transformation
         for body in self.bodies:
-            exp = TopExp_Explorer(body.shape, TopAbs_FACE)
-            while exp.More():
-                if exp.Current().IsSame(face):
+            for f in self.faces_of(body):
+                if f.IsSame(face):
                     return body
-                exp.Next()
-        return None
+                
+        # Same face, ignorig position
+        candidates = [b for b in self.bodies if any(f.IsPartner(face) for f in self.faces_of(b))]
+        if len(candidates) == 0:
+            return
+        if len(candidates) == 1:
+            return candidates[0]
+
+        # Several identical parts
+        target = self.face_centre(face)
+        def distance(body):
+            return min(self.face_centre(f).Transformed(body.world_trsf).Distance(target) for f in self.faces_of(body) if f.IsPartner(face))
+        return min(candidates, key=distance)
 
     ## STEP Loading sequence
     def load_step(self,path):
         parts = read_step_bodies(path)
         self.clear_scene()
-        for name, shape in parts:
+        with open(path, "rb") as f:
+            self.step_bytes = f.read()
+        for i, (name, shape) in enumerate(parts):
             body = Body(name or "Unnamed")
+            body.index = i
+            body.source_name = name
             body.shape = shape
             self.compute_properties(body)
             self.draw_body_frame(body)
@@ -729,6 +762,7 @@ class MainWindow(QMainWindow):
     ## Transform / place bodies
     def place_body(self, body, parent_world):
         world = parent_world.Multiplied(self.joint_trsf(body.joint))
+        body.world_trsf = world
         ctx = self.display.Context
         if body.ais is not None:
             ctx.SetLocation(body.ais, TopLoc_Location(world))
@@ -882,6 +916,133 @@ class MainWindow(QMainWindow):
     def expanded_keys(self):
         return {self.item_key(item) for item in self.all_items() if item.isExpanded()}
 
+    ## Pack body to dict
+    def body_to_dict(self, body):
+        data = {
+            "index" : body.index,
+            "source_name" : body.source_name,
+            "name" : body.name,
+            "parent" : body.parent.index if body.parent is not None else None,
+            "density" : body.density,
+            "frame_z" : dir_to_list(body.frame_z),
+            "frame_x" : dir_to_list(body.frame_x),
+            "joint" : None,
+        }
+        if body.joint is not None:
+            j = body.joint
+            data["joint"] = {
+                "kind" : j.kind,
+                "point" : pnt_to_list(j.axis.Location()),
+                "direction" : dir_to_list(j.axis.Direction()),
+                "min" : j.min,
+                "max" : j.max,
+            }
+        return data
+
+    ## Pack project to dict
+    def project_to_dict(self):
+        return {
+            "format" : 1,
+            "ground" : self.ground_body.index if self.ground_body is not None else None,
+            "bodies" : [self.body_to_dict(b) for b in self.bodies],
+        }
+
+    ## Save project
+    def on_save_project(self):
+        if self.step_bytes is None:
+            self.log("Nothing to save: load a STEP file first")
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Save project", "", "Kinematics Project (*.kin)")
+        if not path:
+            return
+        if not path.endswith(".kin"):
+            path += ".kin"
+
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("model.step", self.step_bytes)
+            z.writestr("project.json", json.dumps(self.project_to_dict(), indent = 2))
+        self.log(f"Project saved to {path}")
+
+    ## Open saved project
+    def on_open_project(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Open Project", "", "Kinematics Project (*.kin)")
+        if not path:
+            return
+        try:
+            with zipfile.ZipFile(path,"r") as z:
+                data = json.loads(z.read("project.json"))
+                step_bytes = z.read("model.step")
+        except Exception as e:
+            self.log(f"Could not open {path} : {e}")
+            return
+
+        if data.get("format") != 1:
+            self.log(f"Unsupported project format: {data.get('format')}")
+            return
+
+        ## Step reader needs a real file, make temp
+        fd, tmp_path = tempfile.mkstemp(suffix=".step")
+        with os.fdopen(fd, "wb") as f:
+            f.write(step_bytes)
+        try:
+            self.load_step(tmp_path)
+        except Exception as e:
+            self.log(f"Could not load the model in {path} : {e}")
+            return
+        finally:
+            os.remove(tmp_path)
+
+        self.apply_project(data)
+        self.log(f"Project opened from {path}")
+
+    ## Apply data to loaded file
+    def apply_project(self, data):
+
+        saved_indices = {bd["index"] for bd in data["bodies"]}
+        for body in list(self.bodies):
+            if body.index not in saved_indices:
+                self.delete_body(body)
+
+        by_index = {b.index: b for b in self.bodies}
+        
+        # Pass 1, create bodies
+        for bd in data["bodies"]:
+            body = by_index.get(bd["index"])
+            if body is None or body.source_name != bd["source_name"]:
+                self.log(f"Warning: saved body {bd['index']} ({bd['source_name']}) doesn't match the model")
+                continue
+            body.name = bd["name"]
+            body.density = bd["density"]
+            body.frame_z = list_to_dir(bd["frame_z"])
+            body.frame_x = list_to_dir(bd["frame_x"])
+            j = bd["joint"]
+            if j is not None:
+                axis = gp_Ax1(list_to_pnt(j["point"]),list_to_dir(j["direction"]))
+                body.joint = Joint(j["kind"], axis)
+                body.joint.min, body.joint.max = j["min"], j["max"]
+        # Pass 2, add parents
+        for bd in data["bodies"]:
+            body = by_index.get(bd["index"])
+            if body is not None and bd["parent"] is not None:
+                body.parent = by_index.get(bd["parent"])
+
+        if data["ground"] is not None:
+            self.ground_body = by_index.get(data["ground"])
+        for body in self.bodies:
+            self.draw_body_frame(body)
+            self.draw_joint_axis(body)
+        self.rebuild_tree()
+        self.update_positions()
+
+    ## List a bodies faces
+    def faces_of(self, body):
+        faces = []
+        exp = TopExp_Explorer(body.shape, TopAbs_FACE)
+        while exp.More():
+            faces.append(topods.Face(exp.Current()))
+            exp.Next()
+        return faces
+    
 class Body:
     def __init__(self,name):
         self.name = name
@@ -903,6 +1064,13 @@ class Body:
         self.frame_x = gp_Dir(1,0,0)
         self.frame_ais = None
 
+        # Save state
+        self.index = None
+        self.source_name = None
+
+        # Transform
+        self.world_trsf = gp_Trsf()
+
 class Joint:
     def __init__(self, kind, axis):
         self.kind = kind
@@ -914,10 +1082,26 @@ class Joint:
         else:
             self.min, self.max = -100.0, 100.0
 
+# Prevent crashed and handle errors in the log window
 def handle_error(exc_type, exc, tb):
     traceback.print_exception(exc_type, exc, tb)
     window.log(f"Error: {exc}")
 
+# Pack direction vectors
+def dir_to_list(d):
+    return [d.X(), d.Y(), d.Z()]
+
+# Pack points
+def pnt_to_list(p):
+    return [p.X(), p.Y(), p.Z()]
+
+# Unpack direction vectors
+def list_to_dir(values):
+    return (gp_Dir(*values))
+
+# Unpack points
+def list_to_pnt(values):
+    return (gp_Pnt(*values))
 
 app = QApplication(sys.argv)
 window = MainWindow()
