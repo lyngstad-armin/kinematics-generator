@@ -10,7 +10,7 @@ from PyQt5.QtWidgets import QApplication, QMainWindow
 from PyQt5.QtWidgets import (QLabel, QDockWidget, QTreeWidget, QTreeWidgetItem, QWidget, QVBoxLayout, QPushButton)
 from PyQt5.QtCore import Qt
 from PyQt5.QtCore import pyqtSignal
-from PyQt5.QtWidgets import QHeaderView, QInputDialog, QFileDialog, QMenu, QPlainTextEdit, QSlider
+from PyQt5.QtWidgets import QHeaderView, QInputDialog, QFileDialog, QMenu, QPlainTextEdit, QSlider, QTreeWidgetItemIterator
 
 ## Step Reader Import
 from OCC.Core.STEPCAFControl import STEPCAFControl_Reader
@@ -465,6 +465,7 @@ class MainWindow(QMainWindow):
 
     ## Refresh Object Tree
     def rebuild_tree(self):
+        expanded = self.expanded_keys()
         self.tree.blockSignals(True)
         self.tree.clear()
         if self.ground_body is not None:
@@ -472,7 +473,9 @@ class MainWindow(QMainWindow):
         for body in self.bodies:
             if body.parent is None and body is not self.ground_body:
                 self.add_body_item(body)
-        #self.tree.expandAll()
+        for item in self.all_items():
+            if self.item_key(item) in expanded:
+                item.setExpanded(True)
         self.tree.blockSignals(False)
 
     ## Update Labels and object text in tree
@@ -619,6 +622,11 @@ class MainWindow(QMainWindow):
             if body is not None:
                 print(f"Face selected on body: {body.name}")
                 self.tree.setCurrentItem(body.item)
+                body = self.find_body(face)
+                if body is not None:
+                    self.tree.setCurrentItem(body.item)
+                    self.tree.scrollToItem(body.item)
+                    self.select_for_slider(body)
 
     ## Compute Body Properties
     def compute_properties(self, body):
@@ -856,6 +864,23 @@ class MainWindow(QMainWindow):
         self.pending_orient = (body,axis_index)
         which = "the closest axis" if axis_index is None else f"axis {axis_index}"
         self.log(f"Click a face to orient {which} of {body.name}")
+
+    ## Log what tree entries represent
+    def item_key(self, item):
+        return(item.data(0, Qt.UserRole), item.data(0, Qt.UserRole + 1))
+    
+    ## Check every item in the tree
+    def all_items(self):
+        items = []
+        it = QTreeWidgetItemIterator(self.tree)
+        while it.value():
+            items.append(it.value())
+            it += 1
+        return items
+    
+    ## Key items that are expanded
+    def expanded_keys(self):
+        return {self.item_key(item) for item in self.all_items() if item.isExpanded()}
 
 class Body:
     def __init__(self,name):
