@@ -516,7 +516,7 @@ class MainWindow(QMainWindow):
         for ais in (body.axis_ais, body.frame_ais):
             if ais is not None:
                 ctx.Display(ais,False)
-                ctx.Deactive(ais)
+                ctx.Deactivate(ais)
         ctx.UpdateCurrentViewer()
 
     def delete_body(self, body):
