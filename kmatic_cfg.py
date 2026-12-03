@@ -3,11 +3,12 @@ from OCC.Display.backend import load_backend
 load_backend("pyqt5")
 from OCC.Display.qtDisplay import qtViewer3d
 import sys
-import tempfile, sympy, os, zipfile, json, traceback
+import tempfile, sympy, os, zipfile, json, traceback, math
+import numpy as np
 
 ## OpenGL
 from PyQt5.QtWebEngineWidgets import QWebEngineView
-from PyQt5.QtCore import Qt, QCoreApplication, QUrl, pyqtSignal
+from PyQt5.QtCore import Qt, QCoreApplication, QUrl, pyqtSignal, QTimer
 QCoreApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
 # QT Imports
 from PyQt5.QtWidgets import QApplication, QMainWindow, QListWidgetItem
@@ -57,6 +58,8 @@ from OCC.Core.Graphic3d import Graphic3d_MaterialAspect, Graphic3d_NOM_PLASTIC
 sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)), "MFM"))
 from MFM.loader import chain_from_dict
 from MFM.dynamics import Dynamics
+from MFM.simulate import Simulator
+
 
 ## Read Step Body
 def read_step_bodies(path):
@@ -192,6 +195,19 @@ class MainWindow(QMainWindow):
         layout.addWidget(reset)
         layout.addWidget(self.joint_slider)
 
+        ## Simulation controls
+        sim_row = QHBoxLayout()
+        self.play_button = QPushButton("Simulate")
+        self.play_button.clicked.connect(self.toggle_simulation)
+        stop_button = QPushButton("Stop")
+        stop_button.clicked.connect(self.stop_simulation)
+        sim_row.addWidget(self.play_button)
+        sim_row.addWidget(stop_button)
+        layout.addLayout(sim_row)
+
+        self.sim_timer = QTimer(self)
+        self.sim_timer.timeout.connect(self.sim_tick)
+
         ## Message log
         self.log_box = QPlainTextEdit()
         self.log_box.setReadOnly(True)
@@ -221,6 +237,11 @@ class MainWindow(QMainWindow):
         self.gravity_ais = None
         self.dyn = None
         self.matrix_bodies = []
+        self.sim = None
+        self.sim_state = None
+        self.matrix_gravity = None
+        self.SIM_DT = 1e-3
+        self.FRAME_MS = 16
 
     ## Class attributes
     BODY_MATRICES = ["E (relative)", "E (absolute)", "Psi", "Omega"]
@@ -1353,16 +1374,102 @@ class MainWindow(QMainWindow):
     def build_matrices(self):
         try:
             data, order = self.kinematics_dict()
-            chain, self.gravity = chain_from_dict(data)
+            chain, gravity = chain_from_dict(data)
         except ValueError as e:
             self.log(f"Can't build matrices: {e}")
             return
         self.log("Building matrices...")
         self.dyn = Dynamics(chain)
+        self.matrix_gravity = gravity
         self.matrix_bodies = order
         rows, cols = self.dyn.B.shape
         self.log(f"Matrices built: B is {rows} x {cols}, {len(chain.q)} coordinates")
         self.show_matrix()
+
+    ## Toggle Simulation
+    def toggle_simulation(self):
+        if self.sim_timer.isActive():
+            self.sim_timer.stop()
+            self.play_button.setText("Simulate")
+        elif self.sim is not None:
+            self.sim_timer.start(self.FRAME_MS)
+            self.play_button.setText("Pause")
+        else:
+            self.start_simulation()
+
+    ## Start Simulation
+    def start_simulation(self):
+        self.build_matrices()
+        if self.dyn is None:
+            return
+        if self.matrix_gravity is None:
+            self.log(f"Warning: no gravity, nothing will move")
+        self.sim = Simulator(self.dyn, self.matrix_gravity)
+
+        # Start from pose on screen
+        q0 = []
+        for k in self.dyn.chain.coord_frame:
+            j = self.matrix_bodies[k].joint
+            q0.append(math.radians(j.value) if j.kind == "revolute" else j.value * 1e-3)
+
+        # Slight kick in start of sim
+        kick = []
+        for k in self.dyn.chain.coord_frame:
+            j = self.matrix_bodies[k].joint
+            size = 0.01 if j.kind == "revolute" else 0.001
+            kick.append(np.random.uniform(-size, size))
+        self.sim_state = (np.array(q0), np.array(kick))
+
+        # Damping
+        TAU = 5
+        n = len(q0)
+        x0 = np.concatenate([np.array(q0), np.zeros(n)])
+        M0 = np.array(self.sim.M_f(x0), dtype=float).reshape(n,n)
+        self.sim.damping = np.diag(M0) / TAU
+
+        self.sim_timer.start(self.FRAME_MS)
+        self.play_button.setText("Pause")
+        self.log("Simulation started")
+
+    ## Stop Simulation
+    def stop_simulation(self):
+        self.sim_timer.stop()
+        self.sim = None
+        self.sim_state = None
+        self.play_button.setText("Simulate")
+        self.reset_pose()
+
+    ## Apply limits to simulated links
+    def apply_limits(self, q ,qd):
+        """Hard stops: clamp q to its limits and remove velocity into the limit"""
+        for i, k in enumerate(self.dyn.chain.coord_frame):
+            lo, hi = self.dyn.chain.frames[k].limits
+            if q[i] < lo:
+                q[i], qd[i] = lo, max(qd[i], 0.0)
+            elif q[i] > hi:
+                q[i], qd[i] = hi, min(qd[i], 0.0)
+        return q, qd
+
+    ## Step the sim forwards
+    def sim_tick(self):
+        q, qd = self.sim_state
+        steps = int(self.FRAME_MS * 1e-3 / self.SIM_DT)
+        try:
+            for _ in range(steps):
+                q, qd = self.sim.step(q,qd,self.SIM_DT)
+                q, qd = self.apply_limits(q, qd)
+        except np.linalg.LinAlgError:
+            self.log("Simulation stopped: the mass matrix became singular")
+            self.stop_simulation()
+            return
+        self.sim_state = (q, qd)
+
+        for i, k in enumerate(self.dyn.chain.coord_frame):
+            j = self.matrix_bodies[k].joint
+            j.value = math.degrees(q[i]) if j.kind == "revolute" else q[i] * 1e3
+        self.update_positions()
+        if self.slider_body is not None:
+            self.select_for_slider(self.slider_body)
 
 class Body:
     def __init__(self,name):
