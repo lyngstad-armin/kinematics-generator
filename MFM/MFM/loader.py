@@ -8,7 +8,10 @@ def clean(x, tol = 1e-12):
     """
     Round floating point numbers
     """
-    return 0.0 if abs(x) < tol else x
+    for exact in (0, 1, -1):
+        if abs(x - exact) < tol:
+            return exact
+    return x
 
 def matrix(values):
     "JSON list (or list of lists) -> column vector (or matrix)"

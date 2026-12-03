@@ -240,13 +240,29 @@ class MainWindow(QMainWindow):
                 self.matrix_list.addItem(QListWidgetItem("    " + name))
 
     ## Turn matrices into Latex
-    def matrix_latex(self,m):
-        expr = sympy.N(sympy.sympify(m), 4)
-        names = {sympy.Symbol(f"q{i+1}"): f"q_{{{i+1}}}" for i in range(len(self.dyn.q))}
-        names.update({sympy.Symbol(f"qd{i+1}"): rf"\dot{{q}}_{{{i+1}}}"
-                      for i in range(len(self.dyn.q))})
-        return sympy.latex(expr, mat_str="bmatrix", mat_delim="", symbol_names=names)
+    def round_floats(self, e, digits=4):
+        """Round decimals to a few significant digits; exact integers stay exact."""
+        reps = {}
+        for f in e.atoms(sympy.Float):
+            r = sympy.Float(f, digits)
+            reps[f] = sympy.Integer(int(r)) if r == int(r) else r
+        return e.xreplace(reps)
 
+    def simplify_entry(self, e, qd_syms):
+        """Expand, round, trig-simplify if small enough, then group by q-dot."""
+        e = self.round_floats(sympy.expand(e))
+        if sympy.count_ops(e) < 60:                   # trigsimp is slow on big expressions
+            e = sympy.trigsimp(e)
+        return sympy.collect(sympy.expand(e), qd_syms)
+
+    def matrix_latex(self, m):
+        n = len(self.dyn.q)
+        qd_syms = [sympy.Symbol(f"qd{i + 1}") for i in range(n)]
+        M = sympy.Matrix(sympy.sympify(m)).applyfunc(lambda e: self.simplify_entry(e, qd_syms))
+
+        names = {sympy.Symbol(f"q{i + 1}"): f"q_{{{i + 1}}}" for i in range(n)}
+        names.update({sympy.Symbol(f"qd{i + 1}"): rf"\dot{{q}}_{{{i + 1}}}" for i in range(n)})
+        return sympy.latex(M, mat_str="bmatrix", mat_delim="", symbol_names=names)
     KATEX_PAGE = """<!DOCTYPE html>
                     <html><head>
                     <meta charset="utf-8">
