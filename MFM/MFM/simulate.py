@@ -25,19 +25,22 @@ class Simulator:
         self.F_f = se.Lambdify(args, gravity_forces(dyn,gravity,g))
         self.damping = damping
 
-    def accel(self, q, qd):
+    def accel(self, q, qd, tau= None):
         x = np.concatenate([q,qd])
         M = np.array(self.M_f(x), dtype=float).reshape(self.n,self.n)
         N = np.array(self.N_f(x), dtype=float).reshape(self.n,self.n)
         F = np.array(self.F_f(x), dtype=float).reshape(self.n)
-        return np.linalg.solve(M, F - N @ qd - self.damping * qd)
+        rhs = F - N @ qd - self.damping * qd
+        if tau is not None:
+            rhs = rhs + tau
+        return np.linalg.solve(M, rhs)
 
-    def step(self, q, qd, dt):
+    def step(self, q, qd, dt, tau = None):
         """
         One RK4 step of full state
         """
         def f(q,qd):
-            return qd, self.accel(q,qd)
+            return qd, self.accel(q,qd,tau)
         k1q, k1v = f(q, qd)
         k2q, k2v = f(q + dt / 2 * k1q, qd + dt / 2 * k1v)
         k3q, k3v = f(q + dt / 2 * k2q, qd + dt / 2 * k2v)
@@ -45,3 +48,7 @@ class Simulator:
         q_new = q + dt / 6 * (k1q + 2 * k2q + 2 * k3q + k4q)
         qd_new = qd + dt / 6 * (k1v + 2 * k2v + 2 * k3v + k4v)
         return q_new, qd_new
+
+    def mass_matrix(self, q):
+        x = np.concatenate([q, np.zeros(self.n)])
+        return np.array(self.M_f(x), dtype=float).reshape(self.n,self.n)

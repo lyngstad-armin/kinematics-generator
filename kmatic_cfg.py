@@ -188,6 +188,8 @@ class MainWindow(QMainWindow):
         self.joint_slider = QSlider(Qt.Horizontal)
         self.joint_slider.setEnabled(False)
         self.joint_slider.valueChanged.connect(self.on_joint_slider)
+        self.joint_slider.sliderPressed.connect(self.on_slider_pressed)
+        self.joint_slider.sliderReleased.connect(self.on_slider_released)
         layout = QVBoxLayout(panel)
         reset = QPushButton("Reset Pose")
         reset.clicked.connect(self.reset_pose)
@@ -242,6 +244,7 @@ class MainWindow(QMainWindow):
         self.matrix_gravity = None
         self.SIM_DT = 1e-3
         self.FRAME_MS = 16
+        self.servo = None
 
     ## Class attributes
     BODY_MATRICES = ["E (relative)", "E (absolute)", "Psi", "Omega"]
@@ -569,6 +572,12 @@ class MainWindow(QMainWindow):
                 flip_axis = menu.addAction("Flip Axis")
                 flip_axis.triggered.connect(lambda: self.flip_axis(body))
                 flip_axis.setEnabled(body.joint is not None)
+                if body.joint is not None and body.joint.kind == "revolute":
+                    limits_action = menu.addAction("Joint Limits")
+                    limits_action.setCheckable(True)
+                    limits_action.setChecked(body.joint.limited)
+                    limits_action.triggered.connect(lambda checked:self.set_limited(body, checked))
+
 
                 menu.addSeparator()
 
@@ -687,7 +696,7 @@ class MainWindow(QMainWindow):
             prop.setData(0, Qt.UserRole + 1 , label)
         
             ## Sublevel under motion link (limits)
-            if label == "Motion Link" and body.joint is not None:
+            if label == "Motion Link" and body.joint is not None and body.joint.limited:
                 symbol = "θ" if body.joint.kind == "revolute" else "d"
                 for limit, name in [("Limit min", f"{symbol} min"), ("Limit max", f"{symbol} max")]:
                     sub = QTreeWidgetItem(prop, [name, self.property_text(body, limit)])
@@ -904,13 +913,23 @@ class MainWindow(QMainWindow):
             s.setEnabled(False)
             return
         s.blockSignals(True)
-        s.setRange(int(body.joint.min), int(body.joint.max))
+        if body.joint.limited:
+            s.setRange(int(body.joint.min), int(body.joint.max))
+        else:
+            s.setRange(-180,180)
         s.setValue(int(body.joint.value))
         s.blockSignals(False)
         s.setEnabled(True)
 
     ## On joint slider
     def on_joint_slider(self,value):
+
+        if self.sim is not None:
+            if self.servo is not None:
+                i, _ = self.servo
+                self.servo = (i, self.slider_target(self.slider_body,value))
+            return
+
         if self.slider_body is None or self.slider_body.joint is None:
             return
         self.slider_body.joint.value = value
@@ -969,6 +988,13 @@ class MainWindow(QMainWindow):
         self.rebuild_tree()
         self.log(f"{body.name}: motion link cleared")
 
+    ## Enable/disable joint limits
+    def set_limited(self, body, limited):
+        body.joint.limited = limited
+        if self.slider_body is body:
+            self.select_for_slider(body)
+        self.rebuild_tree()
+        self.log(f"{body.name}: joint limits {'on' if limited else 'off'}")
     ## Flip motion link axis
     def flip_axis(self, body):
         if body.joint is None:
@@ -1116,6 +1142,7 @@ class MainWindow(QMainWindow):
                 "direction" : dir_to_list(j.axis.Direction()),
                 "min" : j.min,
                 "max" : j.max,
+                "limited": j.limited,
             }
         return data
 
@@ -1201,6 +1228,7 @@ class MainWindow(QMainWindow):
                 axis = gp_Ax1(list_to_pnt(j["point"]),list_to_dir(j["direction"]))
                 body.joint = Joint(j["kind"], axis)
                 body.joint.min, body.joint.max = j["min"], j["max"]
+                body.joint.limited = j.get("limited",True)
         # Pass 2, add parents
         for bd in data["bodies"]:
             body = by_index.get(bd["index"])
@@ -1316,7 +1344,10 @@ class MainWindow(QMainWindow):
                 joint["s_joint_from_parent_cm"] = [dot(axes_p[i], jt_world) *1e-3 for i in range(3)]
 
                 # Joint limit
-                joint["min"], joint["max"] = math.radians(jt.min), math.radians(jt.max)
+                if jt.limited:
+                    joint["min"], joint["max"] = math.radians(jt.min), math.radians(jt.max)
+                else:
+                    joint["min"], joint["max"] = None, None
             else:
                 joint["min"], joint["max"] = jt.min * 1e-3, jt.max * 1e-3
         return {
@@ -1427,6 +1458,12 @@ class MainWindow(QMainWindow):
         M0 = np.array(self.sim.M_f(x0), dtype=float).reshape(n,n)
         self.sim.damping = np.diag(M0) / TAU
 
+        # Virtual servo
+        wn, zeta = 2 * math.pi * 2, 0.7
+        self.servo_k = np.diag(M0) * wn**2
+        self.servo_c = np.diag(M0) * 2 * zeta * wn
+        self.servo = None
+
         self.sim_timer.start(self.FRAME_MS)
         self.play_button.setText("Pause")
         self.log("Simulation started")
@@ -1441,13 +1478,17 @@ class MainWindow(QMainWindow):
 
     ## Apply limits to simulated links
     def apply_limits(self, q ,qd):
-        """Hard stops: clamp q to its limits and remove velocity into the limit"""
+        """Hard stops as plastic impacts: stop the coordinate with an impulse,
+        and let the rest of the chain respon throguh M*."""
         for i, k in enumerate(self.dyn.chain.coord_frame):
+            if self.dyn.chain.frames[k].limits is None:
+                continue
             lo, hi = self.dyn.chain.frames[k].limits
-            if q[i] < lo:
-                q[i], qd[i] = lo, max(qd[i], 0.0)
-            elif q[i] > hi:
-                q[i], qd[i] = hi, min(qd[i], 0.0)
+            moving_into = (q[i] <= lo and qd[i] < 0) or (q[i] >= hi and qd[i] > 0)
+            q[i] = min(max(q[i], lo), hi)
+            if moving_into:
+                Minv = np.linalg.inv(self.sim.mass_matrix(q))
+                qd = qd - Minv[:, i] * (qd[i] / Minv[i, i])
         return q, qd
 
     ## Step the sim forwards
@@ -1456,7 +1497,12 @@ class MainWindow(QMainWindow):
         steps = int(self.FRAME_MS * 1e-3 / self.SIM_DT)
         try:
             for _ in range(steps):
-                q, qd = self.sim.step(q,qd,self.SIM_DT)
+                tau = None
+                if self.servo is not None:
+                    i, target = self.servo
+                    tau = np.zeros(len(q))
+                    tau[i] = self.servo_k[i] * (target - q[i]) - self.servo_c[i] * qd[i]
+                q, qd = self.sim.step(q,qd,self.SIM_DT, tau)
                 q, qd = self.apply_limits(q, qd)
         except np.linalg.LinAlgError:
             self.log("Simulation stopped: the mass matrix became singular")
@@ -1466,10 +1512,38 @@ class MainWindow(QMainWindow):
 
         for i, k in enumerate(self.dyn.chain.coord_frame):
             j = self.matrix_bodies[k].joint
-            j.value = math.degrees(q[i]) if j.kind == "revolute" else q[i] * 1e3
+            if j.kind == "revolute":
+                deg = math.degrees(q[i])
+                j.value = deg if j.limited else (deg + 180) % 360 -180
+            else:
+                j.value = q[i] * 1e3
         self.update_positions()
-        if self.slider_body is not None:
+        if self.slider_body is not None and not self.joint_slider.isSliderDown():
             self.select_for_slider(self.slider_body)
+
+    ## Find coordinate of body
+    def coordinate_of(self,body):
+        if self.dyn is None or body not in self.matrix_bodies:
+            return None
+        k = self.matrix_bodies.index(body)
+        coords = self.dyn.chain.coord_frame
+        return coords.index(k) if k in coords else None
+
+    ## Slider target coordinate
+    def slider_target(self, body, value):
+        return math.radians(value) if body.joint.kind == "revolute" else value * 1e-3
+
+    ## Slider pressed behaviour
+    def on_slider_pressed(self):
+        if self.sim is None or self.slider_body is None:
+            return
+        i = self.coordinate_of(self.slider_body)
+        if i is not None:
+            self.servo = (i, self.slider_target(self.slider_body, self.joint_slider.value()))
+
+    ## Slider release behaviour
+    def on_slider_released(self):
+        self.servo = None
 
 class Body:
     def __init__(self,name):
@@ -1504,6 +1578,7 @@ class Joint:
         self.kind = kind
         self.axis = axis
         self.value = 0.0
+        self.limited = True
 
         if kind == "revolute":
             self.min, self.max = -180.0, 180.0
