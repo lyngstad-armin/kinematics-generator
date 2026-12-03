@@ -31,12 +31,14 @@ from OCC.Core.TopExp import TopExp_Explorer
 from OCC.Core.TopAbs import TopAbs_FACE, TopAbs_REVERSED
 from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
 
-## Coordinate trihedron Imports
+## Coordinate trihedron, gravity arrow Imports
 from OCC.Core.AIS import AIS_Trihedron
 from OCC.Core.Geom import Geom_Axis2Placement
 from OCC.Core.gp import gp_Ax2, gp_Pnt, gp_Dir, gp_Ax1, gp_Vec
 from OCC.Core.Prs3d import Prs3d_DatumParts_XAxis, Prs3d_DatumParts_YAxis, Prs3d_DatumParts_ZAxis
 from OCC.Core.TCollection import TCollection_ExtendedString
+from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakeCone
+from OCC.Core.BRepAlgoAPI import BRepAlgoAPI_Fuse
 
 ## Volume, Mass and Inertia Imports
 from OCC.Core.GProp import GProp_GProps
@@ -183,6 +185,8 @@ class MainWindow(QMainWindow):
         self.slider_body = None
         self.pending_orient = None
         self.step_bytes = None
+        self.gravity = None
+        self.gravity_ais = None
     
     ## Print to log widget
     def log(self, message):
@@ -216,6 +220,14 @@ class MainWindow(QMainWindow):
             # Make Ground/Inertial Selector
             make_ground = menu.addAction("Set as body as ground")
             make_ground.triggered.connect(lambda: self.make_ground(body))
+
+            if body is self.ground_body:
+                gravity_menu = menu.addMenu("Gravity direction")
+                for sign in (1, -1):
+                    for axis in (1,2,3):
+                        name = f"e{axis}" if sign > 0 else f"-e{axis}"
+                        a = gravity_menu.addAction(name)
+                        a.triggered.connect(lambda checked=False, ax=axis, s=sign: self.set_gravity(ax,s))
 
             menu.addSeparator()
 
@@ -345,6 +357,7 @@ class MainWindow(QMainWindow):
         if old_ground is not None:
             self.draw_body_frame(old_ground)
         self.draw_body_frame(body)
+        self.draw_gravity()
 
     ## Selecting bodies in the tree
     def on_tree_click(self, item, column):
@@ -565,6 +578,8 @@ class MainWindow(QMainWindow):
             self.joint_slider.setEnabled(False)
         if body is self.ground_body:
             self.ground_body = None
+            self.gravity = None
+            self.draw_gravity()
 
         ctx.UpdateCurrentViewer()
         self.display.View.Redraw()
@@ -838,6 +853,8 @@ class MainWindow(QMainWindow):
         self.pending_orient = None
         self.slider_body = None
         self.joint_slider.setEnabled(False)
+        self.gravity = None
+        self.gravity_ais = None
 
     ## Find direction on a face
     def face_direction(self, face):
@@ -887,6 +904,9 @@ class MainWindow(QMainWindow):
 
         if body.joint is not None and self.aligned_axis(body.joint.axis.Direction(), self.body_frame(body)) is None:
             self.log(f"Warning: {body.name}'s motion link is no longer along a frame axis")
+
+        if body is self.ground_body:
+            self.draw_gravity()
         self.rebuild_tree()
 
     ## Start orienting frame
@@ -942,6 +962,7 @@ class MainWindow(QMainWindow):
             "format" : 1,
             "ground" : self.ground_body.index if self.ground_body is not None else None,
             "bodies" : [self.body_to_dict(b) for b in self.bodies],
+            "gravity": list(self.gravity) if self.gravity is not None else None,
         }
 
     ## Save project
@@ -1025,9 +1046,14 @@ class MainWindow(QMainWindow):
 
         if data["ground"] is not None:
             self.ground_body = by_index.get(data["ground"])
+        
+        g = data.get("gravity")
+        self.gravity = tuple(g) if g is not None else None
+
         for body in self.bodies:
             self.draw_body_frame(body)
             self.draw_joint_axis(body)
+        self.draw_gravity()
         self.rebuild_tree()
         self.update_positions()
 
@@ -1039,7 +1065,39 @@ class MainWindow(QMainWindow):
             faces.append(topods.Face(exp.Current()))
             exp.Next()
         return faces
-    
+
+    def draw_gravity(self,shaft_length=30,head_length=7):
+        ctx = self.display.Context
+        if self.gravity_ais is not None:
+            ctx.Remove(self.gravity_ais, False)
+            self.gravity_ais = None
+        if self.gravity is None or self.ground_body is None:
+            ctx.UpdateCurrentViewer()
+            return
+
+        frame = self.body_frame(self.ground_body)
+        axis,sign = self.gravity
+        d = {1: frame.XDirection(), 2: frame.YDirection(), 3: frame.Direction()}[axis]
+        if sign < 0:
+            d = d.Reversed()
+
+        tip = frame.Location()
+        start = tip.Translated(gp_Vec(d).Multiplied(-(shaft_length+head_length)))
+        head_base = start.Translated(gp_Vec(d).Multiplied(shaft_length))
+        shaft = BRepPrimAPI_MakeCylinder(gp_Ax2(start,d), 1.5, shaft_length).Shape()
+        head = BRepPrimAPI_MakeCone(gp_Ax2(head_base, d), 4, 0, head_length).Shape()
+        arrow = BRepAlgoAPI_Fuse(shaft, head).Shape()
+
+        self.gravity_ais = self.display.DisplayShape(arrow, color = 'YELLOW', update = False)[0]
+        ctx.Deactivate(self.gravity_ais)
+        ctx.UpdateCurrentViewer()
+
+    def set_gravity(self, axis, sign):
+        self.gravity = (axis, sign)
+        self.draw_gravity()
+        name = f"e{axis}" if sign > 0 else f"-e{axis}"
+        self.log(f"Gravity set to {name} of ground frame")
+
 class Body:
     def __init__(self,name):
         self.name = name
@@ -1099,9 +1157,6 @@ def list_to_dir(values):
 # Unpack points
 def list_to_pnt(values):
     return (gp_Pnt(*values))
-
-
-
 
 
 if __name__ == "__main__":
