@@ -753,6 +753,8 @@ class MainWindow(QMainWindow):
             self.gravity = None
             self.draw_gravity()
 
+        self.stop_simulation()
+
         ctx.UpdateCurrentViewer()
         self.display.View.Redraw()
         self.rebuild_tree()
@@ -1036,6 +1038,7 @@ class MainWindow(QMainWindow):
     ## Clear scene
     def clear_scene(self):
         self.display.Context.RemoveAll(False)
+        self.stop_simulation()
         self.bodies = []
         self.ground_body = None
         self.pending_child = None
@@ -1044,6 +1047,8 @@ class MainWindow(QMainWindow):
         self.joint_slider.setEnabled(False)
         self.gravity = None
         self.gravity_ais = None
+        self.dyn = None
+        
 
     ## Find direction on a face
     def face_direction(self, face):
