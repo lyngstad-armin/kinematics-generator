@@ -60,6 +60,147 @@ from MFM.loader import chain_from_dict
 from MFM.dynamics import Dynamics
 from MFM.simulate import Simulator
 
+## Settings
+from PyQt5.QtCore import QSettings
+from PyQt5.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QDoubleSpinBox, QColorDialog
+from PyQt5.QtGui import QColor
+
+class PreferencesDialog(QDialog):
+    # (Key, label, minimum, maximum, decimals, step, suffix)
+    APPEARANCE = [
+        ("appearance/body_transparency", "Body transparency", 0.0, 1.0, 2, 0.05, ""),
+        ("appearance/frame_size", "Frame size", 1, 1000, 1, 5, " mm"),
+        ("appearance/ground_frame_size", "Ground frame size", 1, 1000, 1, 5, " mm"),
+        ("appearance/axis_half_length", "Motion link line (half length)", 1, 1000, 1, 5, " mm"),
+        ("appearance/gravity_shaft", "Gravity arrow length", 1, 1000, 1, 5, " mm"),
+        ("appearance/gravity_head", "Gravity arrow head", 1, 200, 1, 1, " mm"),
+    ]
+    SIMULATION = [
+        ("simulation/step_s", "RK4 time step", 0.0001, 0.01, 4, 0.0005, " s"),
+        ("simulation/frame_ms", "Screen update interval", 5, 100, 0, 1, " ms"),
+        ("simulation/damping_tau_s", "Damping time constant", 0.1, 1000, 1, 0.5, " s"),
+        ("simulation/servo_hz", "Slider servo frequency", 0.1, 20, 1, 0.5, " Hz"),
+        ("simulation/servo_zeta", "Slider servo damping ratio", 0.0, 2.0, 2, 0.05, ""),
+        ("simulation/kick_revolute", "Initial kick, revolute", 0.0, 1.0, 4, 0.005, " rad/s"),
+        ("simulation/kick_prismatic", "Initial kick, prismatic", 0.0, 0.1, 4, 0.0005, " m/s"),
+    ]
+    COLORS = [
+        ("appearance/body_color", "Body colour"),
+        ("appearance/ground_color", "Ground colour"),
+        ("appearance/gravity_color", "Gravity arrow colour"),
+    ]
+    def __init__(self,prefs,parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Preferences")
+        self.prefs = prefs
+        self.fields = {}
+        self.color_buttons = {}
+        self.colors = {}
+
+        tabs = QTabWidget()
+        tabs.addTab(self.make_page(self.APPEARANCE, with_color=True), "Appearance")
+        tabs.addTab(self.make_page(self.SIMULATION), "Simulation")
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel | QDialogButtonBox.RestoreDefaults)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        buttons.button(QDialogButtonBox.RestoreDefaults).clicked.connect(self.restore_defaults)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(tabs)
+        layout.addWidget(buttons)
+        self.show_values(self.prefs.get)
+
+    def make_page(self, rows, with_color = False):
+        page = QWidget()
+        form = QFormLayout(page)
+        if with_color:
+            for key, label in self.COLORS:
+                button = QPushButton()
+                button.clicked.connect(lambda checked = False, k=key: self.pick_color(k))
+                self.color_buttons[key] = button
+                form.addRow(label, button)
+        for key, label, lo, hi, decimals, step, suffix in rows:
+            box = QDoubleSpinBox()
+            box.setRange(lo,hi)
+            box.setDecimals(decimals)
+            box.setSingleStep(step)
+            box.setSuffix(suffix)
+            form.addRow(label,box)
+            self.fields[key] = box
+        return page
+
+    def show_values(self,get):
+        for key,box in self.fields.items():
+            box.setValue(get(key))
+        for key, _ in self.COLORS:
+            self.set_color(key, get(key))
+
+    def restore_defaults(self):
+        self.show_values(lambda key: DEFAULTS[key])
+
+    def set_color(self, key, rgb):
+        self.colors[key] = list(rgb)
+        self.color_buttons[key].setStyleSheet(f"background-color: {QColor.fromRgbF(*rgb).name()};")
+
+    def pick_color(self, key):
+        c = QColorDialog.getColor(QColor.fromRgbF(*self.colors[key]), self)
+        if c.isValid():
+            self.set_color(key, [c.redF(),c.greenF(),c.blueF()])
+    
+    def save_values(self):
+        for key, box in self.fields.items():
+            value = box.value()
+            if isinstance(DEFAULTS[key],int):
+                value = int(round(value))
+            self.prefs.set(key,value)
+        for key, rgb in self.colors.items():
+            self.prefs.set(key, rgb)
+
+DEFAULTS = {
+    "appearance/body_color": [0.16, 0.22, 0.07],
+    "appearance/ground_color": [0.80, 0.80, 0.80],
+    "appearance/gravity_color": [0.15, 0.18, 0.25],
+    "appearance/body_transparency": 0.1,
+    "appearance/frame_size": 25.0,
+    "appearance/ground_frame_size": 60.0,
+    "appearance/axis_half_length": 30.0,
+    "appearance/gravity_shaft": 30.0,
+    "appearance/gravity_head": 7.0,
+    "simulation/step_s": 0.001,
+    "simulation/frame_ms": 16,
+    "simulation/damping_tau_s": 5.0,
+    "simulation/servo_hz": 2.0,
+    "simulation/servo_zeta": 0.7,
+    "simulation/kick_revolute": 0.01,
+    "simulation/kick_prismatic": 0.001,
+}
+
+class Preferences:
+    """
+    Settings that survive restarting the app
+    """
+    def __init__(self):
+        self.store = QSettings(QSettings.IniFormat, QSettings.UserScope,
+                               "lyngstad-armin","kinematic-configurer")
+
+    def get(self, key):
+        default = DEFAULTS[key]
+        value = self.store.value(key)
+        if value is None:
+            return default
+        if isinstance(default, list):
+            return [float(v) for v in str(value).split(",")]
+        return type(default)(value)
+
+    def set(self, key, value):
+        if isinstance(value, (list, tuple)):
+            value = ",".join(str(v) for v in value)
+        self.store.setValue(key, value)
+
+    def reset(self):
+        self.store.clear()
+
 
 ## Read Step Body
 def read_step_bodies(path):
@@ -113,6 +254,8 @@ class Viewer(qtViewer3d):
 class MainWindow(QMainWindow):
     def __init__(self):
 
+        self.prefs = Preferences()
+
         ## Main Window
         super().__init__()
         self.setWindowTitle("Kinematic Configurer - Alpha 0.0 Build")
@@ -140,6 +283,11 @@ class MainWindow(QMainWindow):
 
         exit_action = file_menu.addAction("Exit")
         exit_action.triggered.connect(self.close)
+
+        ## Preferences Menu
+        edit_menu = self.menuBar().addMenu("Edit")
+        prefs_action = edit_menu.addAction("Preferences...")
+        prefs_action.triggered.connect(self.open_preferences)
 
         ## Tabs: 3D view and matrices
         self.viewer = Viewer(self)
@@ -242,8 +390,8 @@ class MainWindow(QMainWindow):
         self.sim = None
         self.sim_state = None
         self.matrix_gravity = None
-        self.SIM_DT = 1e-3
-        self.FRAME_MS = 16
+        self.SIM_DT = self.prefs.get("simulation/step_s")
+        self.FRAME_MS = self.prefs.get("simulation/frame_ms")
         self.servo = None
 
     ## Class attributes
@@ -475,7 +623,8 @@ class MainWindow(QMainWindow):
         return p.Translated(d.Multiplied(t))
 
     ## Draw joint axis
-    def draw_joint_axis(self, body, half_length=30):
+    def draw_joint_axis(self, body):
+        half_length = self.prefs.get("appearance/axis_half_length")
         ctx = self.display.Context
         if body.axis_ais is not None:
             ctx.Remove(body.axis_ais, False)
@@ -521,6 +670,10 @@ class MainWindow(QMainWindow):
             self.draw_body_frame(old_ground)
         self.draw_body_frame(body)
         self.draw_gravity()
+
+        if old_ground is not None and old_ground is not body:
+            self.style_body(old_ground)
+        self.style_body(body, update = True)
 
     ## Selecting bodies in the tree
     def on_tree_click(self, item, column):
@@ -795,13 +948,7 @@ class MainWindow(QMainWindow):
             self.draw_body_frame(body)
             body.ais = self.display.DisplayShape(shape, update = False)[0]
             self.bodies.append(body)
-
-            # Display settings
-            # should make a preferences tab.
-            self.display.Context.SetMaterial(body.ais, Graphic3d_MaterialAspect(Graphic3d_NOM_PLASTIC), False)
-            self.display.Context.SetTransparency(body.ais, 0.1, False)   # 0 = solid, 1 = invisible
-            colour = Quantity_Color(0.16, 0.22, 0.07, Quantity_TOC_RGB)
-            self.display.Context.SetColor(body.ais, colour, False)
+            self.style_body(body)
         self.rebuild_tree()
         self.display.FitAll()
         self.display.SetSelectionModeFace()
@@ -1029,7 +1176,7 @@ class MainWindow(QMainWindow):
         ctx = self.display.Context
         if body.frame_ais is not None:
             ctx.Remove(body.frame_ais, False)
-        size = 60 if body is self.ground_body else 25
+        size = self.prefs.get("appearance/ground_frame_size") if body is self.ground_body else self.prefs.get("appearance/frame_size")
         body.frame_ais = self.make_trihedron(self.body_frame(body), size)
         ctx.Display(body.frame_ais, False)
         ctx.Deactivate(body.frame_ais)
@@ -1249,6 +1396,7 @@ class MainWindow(QMainWindow):
         for body in self.bodies:
             self.draw_body_frame(body)
             self.draw_joint_axis(body)
+            self.style_body(body)
         self.draw_gravity()
         self.rebuild_tree()
         self.update_positions()
@@ -1262,7 +1410,9 @@ class MainWindow(QMainWindow):
             exp.Next()
         return faces
 
-    def draw_gravity(self,shaft_length=30,head_length=7):
+    def draw_gravity(self):
+        shaft_length = self.prefs.get("appearance/gravity_shaft")
+        head_length = self.prefs.get("appearance/gravity_head")
         ctx = self.display.Context
         if self.gravity_ais is not None:
             ctx.Remove(self.gravity_ais, False)
@@ -1284,7 +1434,9 @@ class MainWindow(QMainWindow):
         head = BRepPrimAPI_MakeCone(gp_Ax2(head_base, d), 4, 0, head_length).Shape()
         arrow = BRepAlgoAPI_Fuse(shaft, head).Shape()
 
-        self.gravity_ais = self.display.DisplayShape(arrow, color = 'YELLOW', update = False)[0]
+        r, g, b = self.prefs.get("appearance/gravity_color")
+        self.gravity_ais = self.display.DisplayShape(arrow, update=False)[0]
+        ctx.SetColor(self.gravity_ais, Quantity_Color(r,g,b, Quantity_TOC_RGB), False)
         ctx.Deactivate(self.gravity_ais)
         ctx.UpdateCurrentViewer()
 
@@ -1435,6 +1587,9 @@ class MainWindow(QMainWindow):
 
     ## Start Simulation
     def start_simulation(self):
+        self.SIM_DT = self.prefs.get("simulation/step_s")
+        self.FRAME_MS = self.prefs.get("simulation/frame_ms")
+
         self.build_matrices()
         if self.dyn is None:
             return
@@ -1452,19 +1607,19 @@ class MainWindow(QMainWindow):
         kick = []
         for k in self.dyn.chain.coord_frame:
             j = self.matrix_bodies[k].joint
-            size = 0.01 if j.kind == "revolute" else 0.001
+            size = self.prefs.get("simulation/kick_revolute") if j.kind == "revolute" else self.prefs.get("simulation/kick_prismatic")
             kick.append(np.random.uniform(-size, size))
         self.sim_state = (np.array(q0), np.array(kick))
 
         # Damping
-        TAU = 5
+        TAU = self.prefs.get("simulation/damping_tau_s")
         n = len(q0)
         x0 = np.concatenate([np.array(q0), np.zeros(n)])
         M0 = np.array(self.sim.M_f(x0), dtype=float).reshape(n,n)
         self.sim.damping = np.diag(M0) / TAU
 
         # Virtual servo
-        wn, zeta = 2 * math.pi * 2, 0.7
+        wn, zeta = 2 * math.pi * self.prefs.get("simulation/servo_hz"), self.prefs.get("simulation/servo_zeta")
         self.servo_k = np.diag(M0) * wn**2
         self.servo_c = np.diag(M0) * 2 * zeta * wn
         self.servo = None
@@ -1549,6 +1704,34 @@ class MainWindow(QMainWindow):
     ## Slider release behaviour
     def on_slider_released(self):
         self.servo = None
+
+    ## Style body
+    def style_body(self, body, update = False):
+        ctx = self.display.Context
+        ctx.SetMaterial(body.ais, Graphic3d_MaterialAspect(Graphic3d_NOM_PLASTIC), False)
+        key = "appearance/ground_color" if body is self.ground_body else "appearance/body_color"
+        r, g, b = self.prefs.get(key)
+        ctx.SetColor(body.ais, Quantity_Color(r,g,b, Quantity_TOC_RGB), False)
+        ctx.SetTransparency(body.ais, self.prefs.get("appearance/body_transparency"), update)
+
+    ## Open preferences
+    def open_preferences(self):
+        dialog = PreferencesDialog(self.prefs, self)
+        if dialog.exec_() == QDialog.Accepted:
+            dialog.save_values()
+            self.apply_preferences()
+
+    ## Apply preferences
+    def apply_preferences(self):
+        for body in self.bodies:
+            if body.ais is not None:
+                self.style_body(body)
+            self.draw_body_frame(body)
+            self.draw_joint_axis(body)
+        self.draw_gravity()
+        self.update_positions()
+        self.display.Context.UpdateCurrentViewer()
+        self.log("Preferences Applied")
 
 class Body:
     def __init__(self,name):
