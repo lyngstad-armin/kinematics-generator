@@ -3,18 +3,17 @@ from OCC.Display.backend import load_backend
 load_backend("pyqt5")
 from OCC.Display.qtDisplay import qtViewer3d
 import sys
-import traceback
-import json
-import zipfile
-import os
-import tempfile
+import tempfile, sympy, os, zipfile, json, traceback
 
+## OpenGL
+from PyQt5.QtWebEngineWidgets import QWebEngineView
+from PyQt5.QtCore import Qt, QCoreApplication, QUrl, pyqtSignal
+QCoreApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
 # QT Imports
-from PyQt5.QtWidgets import QApplication, QMainWindow
-from PyQt5.QtWidgets import (QLabel, QDockWidget, QTreeWidget, QTreeWidgetItem, QWidget, QVBoxLayout, QPushButton)
-from PyQt5.QtCore import Qt
-from PyQt5.QtCore import pyqtSignal
-from PyQt5.QtWidgets import QHeaderView, QInputDialog, QFileDialog, QMenu, QPlainTextEdit, QSlider, QTreeWidgetItemIterator
+from PyQt5.QtWidgets import QApplication, QMainWindow, QListWidgetItem
+from PyQt5.QtWidgets import QLabel, QDockWidget, QTreeWidget, QTreeWidgetItem, QWidget, QVBoxLayout, QPushButton, QHBoxLayout, QListWidget
+from PyQt5.QtWidgets import QHeaderView, QInputDialog, QFileDialog, QMenu, QPlainTextEdit, QSlider, QTreeWidgetItemIterator, QTabWidget
+
 
 ## Step Reader Import
 from OCC.Core.STEPCAFControl import STEPCAFControl_Reader
@@ -53,6 +52,11 @@ from OCC.Core.gp import gp_Trsf
 from OCC.Core.TopLoc import TopLoc_Location
 from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_RGB
 from OCC.Core.Graphic3d import Graphic3d_MaterialAspect, Graphic3d_NOM_PLASTIC
+
+## Import MFM Library
+sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)), "MFM"))
+from MFM.loader import chain_from_dict
+from MFM.dynamics import Dynamics
 
 ## Read Step Body
 def read_step_bodies(path):
@@ -134,10 +138,33 @@ class MainWindow(QMainWindow):
         exit_action = file_menu.addAction("Exit")
         exit_action.triggered.connect(self.close)
 
-        ## Define 3D view
+        ## Tabs: 3D view and matrices
         self.viewer = Viewer(self)
         self.viewer.right_clicked.connect(self.on_viewer_menu)
-        self.setCentralWidget(self.viewer)
+        self.matrix_page = QWidget()
+
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self.viewer, "Kinematic Tree")
+        self.tabs.addTab(self.matrix_page, "Matrices")
+        self.tabs.currentChanged.connect(self.on_tab_changed)
+        self.setCentralWidget(self.tabs)
+
+        ## Matrix page
+        matrix_layout = QVBoxLayout(self.matrix_page)
+        build = QPushButton("Build Matrices")
+        build.clicked.connect(self.build_matrices)
+        matrix_layout.addWidget(build)
+
+        row = QHBoxLayout()
+        self.matrix_list = QListWidget()
+        self.matrix_list.setMaximumWidth(180)
+        self.matrix_view = QWebEngineView()
+        row.addWidget(self.matrix_list)
+        row.addWidget(self.matrix_view, 1)
+        matrix_layout.addLayout(row)
+
+        self.fill_matrix_list()
+        self.matrix_list.currentRowChanged.connect(lambda _: self.show_matrix())
 
         ## Define the tree
         self.tree = QTreeWidget()
@@ -192,6 +219,97 @@ class MainWindow(QMainWindow):
         self.step_bytes = None
         self.gravity = None
         self.gravity_ais = None
+        self.dyn = None
+        self.matrix_bodies = []
+
+    ## Class attributes
+    BODY_MATRICES = ["E (relative)", "E (absolute)", "Psi", "Omega"]
+    CHAIN_MATRICES = ["B", "B dot", "M", "D", "M*", "N*"]
+
+    ## Create List items for every matrix
+    def fill_matrix_list(self):
+        for heading, names in [("Selected body", self.BODY_MATRICES),
+                              ("Whole chain", self.CHAIN_MATRICES)]:
+            item = QListWidgetItem(heading)
+            item.setFlags(Qt.NoItemFlags)
+            font = item.font()
+            font.setBold(True)
+            item.setFont(font)
+            self.matrix_list.addItem(item)
+            for name in names:
+                self.matrix_list.addItem(QListWidgetItem("    " + name))
+
+    ## Turn matrices into Latex
+    def matrix_latex(self,m):
+        expr = sympy.N(sympy.sympify(m), 4)
+        names = {sympy.Symbol(f"q{i+1}"): f"q_{{{i+1}}}" for i in range(len(self.dyn.q))}
+        names.update({sympy.Symbol(f"qd{i+1}"): rf"\dot{{q}}_{{{i+1}}}"
+                      for i in range(len(self.dyn.q))})
+        return sympy.latex(expr, mat_str="bmatrix", mat_delim="", symbol_names=names)
+
+    KATEX_PAGE = """<!DOCTYPE html>
+                    <html><head>
+                    <meta charset="utf-8">
+                    <link rel="stylesheet" href="katex/katex.min.css">
+                    <script src="katex/katex.min.js"></script>
+                    </head><body style="font-size: 18px; padding: 12px; overflow: auto;">
+                    <div id="out"></div>
+                    <script>
+                    katex.render(String.raw`LATEX`, document.getElementById("out"),
+                                {displayMode: true, throwOnError: false});
+                    </script></body></html>"""
+
+    ## Show HTML in Latex/Katex
+    def show_html_latex(self,latex):
+        base = QUrl.fromLocalFile(os.path.dirname(os.path.abspath(__file__))+"/")
+        self.matrix_view.setHtml(self.KATEX_PAGE.replace("LATEX",latex),base)
+
+    def show_matrix(self):
+        item = self.matrix_list.currentItem()
+        if item is None or self.dyn is None:
+            return
+        name = item.text().strip()
+
+        if name in self.CHAIN_MATRICES:
+            m = {"B": self.dyn.B,
+                 "B dot": self.dyn.B_dot,
+                 "M" : self.dyn.M,
+                 "M*" : self.dyn.M_star,
+                 "D" : self.dyn.D,
+                 "N*": self.dyn.N_star,
+                 }[name]
+            self.show_html_latex(self.matrix_latex(m))
+            return
+
+        # Per body
+        tree_item = self.tree.currentItem()
+        body = tree_item.data(0, Qt.UserRole) if tree_item is not None else None
+        if body not in self.matrix_bodies:
+            self.show_html_latex(r"\text{Select a moving body in the tree}")
+            return
+        k = self.matrix_bodies.index(body)
+        chain, n = self.dyn.chain, len(self.dyn.q)
+
+        if name == "E (relative)":
+            m = chain.E_rel[k]
+        elif name == "E (absolute)":
+            m = chain.E_abs[k]
+        elif name == "Psi":
+            if chain.psi[k] is None:
+                self.show_html_latex(r"\text{Fixed frame: no } \Psi")
+                return
+            m = chain.psi[k]
+        elif name == "Omega":
+            m = chain.twist(k, self.dyn.qd)
+        else:
+            self.show_html_latex(r"\text{Error selecting matrix}")
+            return
+        self.show_html_latex(self.matrix_latex(m))
+
+    ## Redraw 3d viewer on tab change
+    def on_tab_changed(self, index):
+        if index == 0 and hasattr(self,"display"):
+            self.display.View.Redraw()
     
     ## Print to log widget
     def log(self, message):
@@ -383,6 +501,9 @@ class MainWindow(QMainWindow):
         ctx = self.display.Context
         ctx.ClearSelected(False)
         ctx.SetSelected(body.ais,True)
+
+        if self.tabs.currentIndex() == 1:
+            self.show_matrix()
 
     ## Tree context menu
     def on_tree_menu(self, pos):
@@ -1173,30 +1294,18 @@ class MainWindow(QMainWindow):
 
     ## Export kinematics to JSON
     def on_export_kinematics(self):
-        if self.ground_body is None:
-            self.log("Set a ground body before exporting")
-            return
-        order = self.export_order()
-        index = {b: i for i, b in enumerate(order)}
         try:
-            frames = [self.frame_to_dict(b, index.get(b.parent)) for b in order]
+            data, order = self.kinematics_dict()
         except ValueError as e:
             self.log(f"Export stopped: {e}")
             return
 
-        skipped = [b.name for b in self.bodies if b is not self.ground_body and b not in index]
+        skipped = [b.name for b in self.bodies if b is not self.ground_body and b not in order]
         if skipped:
             self.log(f"Not connected to the ground, left out: {', '.join(skipped)}")
         if self.gravity is None:
             self.log("Warning: no gravity direction set")
 
-        data = {
-            "format" : 1,
-            "units" : {"length": "m", "mass" : "kg", "angle": "rad"},
-            "gravity": None if self.gravity is None
-                        else {"axis" : self.gravity[0], "sign" : self.gravity[1]},
-            "frames": frames,
-        }
         path, _ = QFileDialog.getSaveFileName(self, "Export kinematics", "", "Kinematics JSON (*.json)")
 
         if not path:
@@ -1205,7 +1314,39 @@ class MainWindow(QMainWindow):
             path += ".json"
         with open(path,"w") as f:
             json.dump(data,f,indent=2)
-        self.log(f"Kinematics exported to {path} ({len(frames)} frames)")
+        self.log(f"Kinematics exported to {path} ({len(data["frames"])} frames)")
+
+    ## Pack kinematics to dict
+    def kinematics_dict(self):
+        if self.ground_body is None:
+                    self.log("Set a ground body before exporting")
+                    return
+        order = self.export_order()
+        index = {b: i for i, b in enumerate(order)}
+        frames = [self.frame_to_dict(b, index.get(b.parent)) for b in order]
+        data = {
+                    "format" : 1,
+                    "units" : {"length": "m", "mass" : "kg", "angle": "rad"},
+                    "gravity": None if self.gravity is None
+                                else {"axis" : self.gravity[0], "sign" : self.gravity[1]},
+                    "frames": frames,
+                }
+        return data, order
+
+    ## Build matrices for matrix page
+    def build_matrices(self):
+        try:
+            data, order = self.kinematics_dict()
+            chain, self.gravity = chain_from_dict(data)
+        except ValueError as e:
+            self.log(f"Can't build matrices: {e}")
+            return
+        self.log("Building matrices...")
+        self.dyn = Dynamics(chain)
+        self.matrix_bodies = order
+        rows, cols = self.dyn.B.shape
+        self.log(f"Matrices built: B is {rows} x {cols}, {len(chain.q)} coordinates")
+        self.show_matrix()
 
 class Body:
     def __init__(self,name):
