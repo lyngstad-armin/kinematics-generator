@@ -1,6 +1,6 @@
 # Kinematics Generator
 
-Set up the kinematics of a mechanism directly on its CAD mode, and generate its equations of motion symbolically with the Moving Frame Method.
+Set up the kinematics of a mechanism directly on its CAD model, and generate its equations of motion symbolically with the Moving Frame Method.
 
 The repository has two parts:
 
