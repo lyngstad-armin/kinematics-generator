@@ -126,6 +126,11 @@ class MainWindow(QMainWindow):
 
         file_menu.addSeparator()
 
+        export_action = file_menu.addAction("Export Kinematics...")
+        export_action.triggered.connect(self.on_export_kinematics)
+
+        file_menu.addSeparator()
+
         exit_action = file_menu.addAction("Exit")
         exit_action.triggered.connect(self.close)
 
@@ -1098,6 +1103,110 @@ class MainWindow(QMainWindow):
         name = f"e{axis}" if sign > 0 else f"-e{axis}"
         self.log(f"Gravity set to {name} of ground frame")
 
+    ## Packing frame axes and origin
+    def frame_axes(self, body):
+        f = self.body_frame(body)
+        return [f.XDirection(), f.YDirection(), f.Direction()], f.Location()
+
+    ## Export order of frames
+    def export_order(self):
+        order = []
+        def visit(body):
+            for child in self.children_of(body):
+                order.append(child)
+                visit(child)
+        visit(self.ground_body)
+        return order
+
+    ## Frame to dict
+    def frame_to_dict(self, body, parent_index):
+        axes_c, origin_c = self.frame_axes(body)
+        axes_p, origin_p = self.frame_axes(body.parent)
+
+        # Relative transform (mm -> m)
+        R_rel = [[dot(axes_p[i], axes_c[j]) for j in range(3)] for i in range(3)]
+        offset = gp_Vec(origin_p,origin_c)
+        p_rel = [dot(axes_p[i], offset) * 1e-3 for i in range(3)]
+
+        # Inertia is calculated in world axis and rotated back to body frame via: R^T * I * R
+        k = body.density * 1e-12
+        I = body.inertia
+        J = [[k * sum(axes_c[i].Coord(a + 1) * I.Value(a + 1, b + 1) * axes_c[j].Coord(b + 1)
+                      for a in range(3) for b in range(3))
+                        for j in range(3)] for i in range(3)]
+
+        # Joint
+        joint = None
+        if body.joint is not None:
+            jt = body.joint
+            aligned = self.aligned_axis(jt.axis.Direction(), self.body_frame(body))
+            if aligned is None:
+                raise ValueError(f"{body.name}: motion link is not along a frame axis")
+            axis, sign = aligned
+            joint = {
+                    "type": jt.kind,
+                    "axis": axis,
+                    "sign": sign,
+                    "rotation":"post",
+                     }
+            if jt.kind == "revolute":
+                # Joint location from child frame
+                s_world = gp_Vec(jt.axis.Location(),origin_c)
+                joint["s_cm_from_joint"] = [dot(axes_c[i], s_world) * 1e-3 for i in range(3)]
+                # Joint location from parent frame
+                jt_world = gp_Vec(origin_p, jt.axis.Location())
+                joint["s_joint_from_parent_cm"] = [dot(axes_p[i], jt_world) *1e-3 for i in range(3)]
+
+                # Joint limit
+                joint["min"], joint["max"] = math.radians(jt.min), math.radians(jt.max)
+            else:
+                joint["min"], joint["max"] = jt.min * 1e-3, jt.max * 1e-3
+        return {
+            "name" : body.name,
+            "parent" : parent_index,
+            "R_rel" : R_rel,
+            "p_rel" : p_rel,
+            "joint" : joint,
+            "mass" : body.volume * body.density * 1e-6,
+            "inertia" : J,
+        }
+
+    ## Export kinematics to JSON
+    def on_export_kinematics(self):
+        if self.ground_body is None:
+            self.log("Set a ground body before exporting")
+            return
+        order = self.export_order()
+        index = {b: i for i, b in enumerate(order)}
+        try:
+            frames = [self.frame_to_dict(b, index.get(b.parent)) for b in order]
+        except ValueError as e:
+            self.log(f"Export stopped: {e}")
+            return
+
+        skipped = [b.name for b in self.bodies if b is not self.ground_body and b not in index]
+        if skipped:
+            self.log(f"Not connected to the ground, left out: {', '.join(skipped)}")
+        if self.gravity is None:
+            self.log("Warning: no gravity direction set")
+
+        data = {
+            "format" : 1,
+            "units" : {"length": "m", "mass" : "kg", "angle": "rad"},
+            "gravity": None if self.gravity is None
+                        else {"axis" : self.gravity[0], "sign" : self.gravity[1]},
+            "frames": frames,
+        }
+        path, _ = QFileDialog.getSaveFileName(self, "Export kinematics", "", "Kinematics JSON (*.json)")
+
+        if not path:
+            return
+        if not path.endswith(".json"):
+            path += ".json"
+        with open(path,"w") as f:
+            json.dump(data,f,indent=2)
+        self.log(f"Kinematics exported to {path} ({len(frames)} frames)")
+
 class Body:
     def __init__(self,name):
         self.name = name
@@ -1158,6 +1267,9 @@ def list_to_dir(values):
 def list_to_pnt(values):
     return (gp_Pnt(*values))
 
+# Dot products of any two OCCT directions/vectors
+def dot(a,b):
+    return a.X() * b.X() + a.Y() * b.Y() + a.Z() * b.Z()
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
