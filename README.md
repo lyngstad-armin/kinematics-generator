@@ -23,20 +23,20 @@ The app also uses the library directly, to show the matrices in a LaTeX view and
 - Object tree with parenting, renaming, hiding and deleting bodies, plus each body's mass and motion link.
 - Body frames at each body's centre of mass, which can be oriented to the normal or axis of a picked face.
 - Revolute and prismatic motion links picked from cylindrical or flat faces, with limits, axis flipping, and free rotation for revolute joints.
-- A ground body with a gravity direction ($\pm$ e1,$\pm$ e2,$\pm$ e3)
+- A ground body with a gravity direction ($\pm$ e1, $\pm$ e2, $\pm$ e3)
 - Joint sliders that animate the chain, with children following their parents.
 - Project files (```.kin```) with the STEP model embedded, so a setup can't drift from its geometry.
 - Kinematics export (.json) in SI units for the MFM library or other tools.
-- A Matrices tab that shows per-body matrices ($E, \Psi, \Omega$) and whole-chain matrices ($B,\dot B,M,D,M^*,N^*$) as LaTeX.
+- A Matrices tab that shows per-body matrices ($E, \Psi, \Omega$) and whole-chain matrices ( $B,\dot B,M,D,M^*,N^*$ ) as LaTeX.
 - An RK4 preview simulation under gravity, with light damping, joint limits as plastic impacts, and a "virtual servo" when you drag a joint's slider while it runs.
 
 **MFM library**
 
 - SE(3) building blocks ($E,E^{-1},\text{Ad},\text{ad},T$).
 - Revolute and prismatic joints (pre- and post-rotated).
-- Chains of moving frames, including massless frames, with B built as $[B]_{a,k} = [T^{(a)}][\mathrm{Ad}_{(a\leftarrow k)}]\{\Psi^{(k)}\}$.
+- Chains of moving frames, including massless frames, with B built as $[B]_{a,k} = [T^{(a)}][\mathrm{Ad}_{(a\leftarrow k)}]\{\Psi^{(k)}\}$
 - $[\dot B]$ from the Lie algebra adjoint, without differentiating B symbolically.
-- $[M^*] = [B]^T[M][B]$ and $[N^*] = [B]^T([M][\dot B] + [D][M][B])$.
+- $ [M^*] = [B]^T[M][B] $ and $ [N^*] = [B]^T([M][\dot B] + [D][M][B]) $
 - A reader for the exported JSON, and a numeric RK4 simulator.
 - A test suite that checks every part against independent references.
 
@@ -130,7 +130,6 @@ Everything in SI units, with all values at the rest pose (q = 0)
 - Each frame sits at its body's centre of mass.
 - Twists in column form are ordered $\{\Omega\} = \{v;\ \omega\}$, linear part first.
 - $E$ maps child-frame coordinates to parent-frame coordinates.
-- $\{\dot X\}$ holds, per body with mass, $\{\dot x_c$ (inertial)$;\ \omega$ (body)$\}$.
 
 ### Example
 
