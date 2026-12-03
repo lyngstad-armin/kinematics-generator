@@ -17,11 +17,11 @@ def matrix(values):
     return se.Matrix([clean(v) for v in values])
 
 def load_kinematics(path, check_tol = 1e-9):
-    """
-    Returns (Chain, Gravity), with gravity as (axis, sign) or None"""
-
     with open(path) as f:
         data = json.load(f)
+    return chain_from_dict(data, check_tol)
+
+def chain_from_dict(data,check_tol = 1e-9):
     if data.get("format") != 1:
         raise ValueError(f"Unsupported kinematics format: {data.get('format')}")
 
@@ -32,7 +32,7 @@ def load_kinematics(path, check_tol = 1e-9):
         joint_args = {}
         if j is not None:
             joint_args = {"joint": j["type"], "axis": (j["axis"], j["sign"]),
-                          "rotation": j.get("rotation", "post")}
+                        "rotation": j.get("rotation", "post")}
             if j["type"] == "revolute":
                 s = matrix(j["s_cm_from_joint"])
                 joint_args["s"] = s
@@ -45,7 +45,7 @@ def load_kinematics(path, check_tol = 1e-9):
         
         inertia = None if fd["inertia"] is None else matrix(fd["inertia"])
         frame = Frame(name=fd["name"], parent=fd["parent"], E0 = make_E(R0,p0), mass = fd["mass"],
-                      inertia=inertia, **joint_args)
+                    inertia=inertia, **joint_args)
         frame.limits = (j["min"],j["max"]) if j is not None else None
         frames.append(frame)
 
