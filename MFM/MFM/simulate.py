@@ -24,6 +24,7 @@ class Simulator:
         self.N_f = se.Lambdify(args, dyn.N_star)
         self.F_f = se.Lambdify(args, gravity_forces(dyn,gravity,g))
         self.damping = damping
+        self.limits = [getattr(dyn.chain.frames[k], "limits", None) for k in dyn.chain.coord_frame]
 
     def accel(self, q, qd, tau= None):
         x = np.concatenate([q,qd])
@@ -52,3 +53,18 @@ class Simulator:
     def mass_matrix(self, q):
         x = np.concatenate([q, np.zeros(self.n)])
         return np.array(self.M_f(x), dtype=float).reshape(self.n,self.n)
+
+    def apply_limits(self,q,qd):
+        """ Hard stops for joint limits"""
+        q, qd = q.copy(), qd.copy()
+        for i, lim in enumerate(self.limits):
+            if lim is None:
+                continue
+            lo, hi = lim
+            moving_into = (q[i] <= lo and qd[i] < 0) or (q[i] >= hi and qd[i] > 0)
+            q[i] = min(max(q[i], lo), hi)
+            if moving_into:
+                Minv = np.linalg.inv(self.mass_matrix(q))
+                qd = qd - Minv[:, i] * (qd[i] / Minv[i,i])
+                qd[i] = 0.0
+        return q, qd
