@@ -17,7 +17,8 @@ from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakeCone
 from OCC.Core.BRepAlgoAPI import BRepAlgoAPI_Fuse
 
 from preferences import AXIS_COLORS
-from model import dir_to_list, pnt_to_list
+from model import dir_to_list, pnt_to_list, Body
+from step_io import read_step_bodies
 
 class Scene:
     def __init__(self, prefs):
@@ -236,5 +237,54 @@ class Scene:
             "bodies" : [self.body_to_dict(b) for b in self.bodies],
             "gravity": list(self.gravity) if self.gravity is not None else None,
         }
-    
+
+    ## Remove a body from the model and the display
+    def remove_body(self, body):
+        ctx = self.display.Context
+        ctx.ClearSelected(False)
+
+        for child in self.children_of(body):
+            child.parent = None
+        if body.ais is not None:
+            ctx.Remove(body.ais, True)
+        self.bodies.remove(body)
+
+        if body.axis_ais is not None:
+            ctx.Remove(body.axis_ais, True)
+
+        if body.frame_ais is not None:
+            ctx.Remove(body.frame_ais, True)
+
+        if body is self.ground_body:
+            self.ground_body = None
+            self.gravity = None
+            self.draw_gravity()
+
+        ctx.UpdateCurrentViewer()
+        self.display.View.Redraw()
+
+    ## Empty the scene
+    def clear(self):
+        self.display.Context.RemoveAll(False)
+        self.bodies = []
+        self.ground_body = None
+        self.gravity = None
+        self.gravity_ais = None
+
+    ## Load STEP file
+    def load_step(self, path):
+        parts = read_step_bodies(path)
+        self.clear()
+        with open(path, "rb") as f:
+            self.step_bytes = f.read()
+        for i, (name, shape) in enumerate(parts):
+            body = Body(name or "Unnamed")
+            body.index = i
+            body.source_name = name
+            body.shape = shape
+            self.compute_properties(body)
+            self.draw_body_frame(body)
+            body.ais = self.display.DisplayShape(shape, update = False)[0]
+            self.bodies.append(body)
+            self.style_body(body)
 

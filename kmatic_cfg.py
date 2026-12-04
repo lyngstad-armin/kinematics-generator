@@ -508,8 +508,6 @@ class MainWindow(QMainWindow):
         t = gp_Vec(p, point).Dot(d)
         return p.Translated(d.Multiplied(t))
 
-   
-
     ## Name directions
     def direction_text(self, body):
         d = body.joint.axis.Direction()
@@ -540,7 +538,8 @@ class MainWindow(QMainWindow):
         if old_ground is not None and old_ground is not body:
             self.scene.style_body(old_ground)
         self.scene.style_body(body, update = True)
-
+        self.display.View.Redraw()
+        
     ## Selecting bodies in the tree
     def on_tree_click(self, item, column):
 
@@ -759,21 +758,8 @@ class MainWindow(QMainWindow):
         ctx.UpdateCurrentViewer()
 
     def delete_body(self, body):
-        ctx = self.display.Context
-        ctx.ClearSelected(False)
+        self.scene.remove_body(body)
 
-        for child in self.scene.children_of(body):
-            child.parent = None
-        if body.ais is not None:
-            self.display.Context.Remove(body.ais, True)
-        self.bodies.remove(body)
-
-        if body.axis_ais is not None:
-            self.display.Context.Remove(body.axis_ais, True)
-
-        if body.frame_ais is not None:
-            self.display.Context.Remove(body.frame_ais, True)
-        
         if self.pending_child is body:
             self.pending_child = None
 
@@ -782,20 +768,12 @@ class MainWindow(QMainWindow):
 
         if self.pending_link is not None and self.pending_link[0] is body:
             self.pending_link = None
-        
+
         if self.slider_body is body:
             self.slider_body = None
             self.joint_slider.setEnabled(False)
-        
-        if body is self.ground_body:
-            self.ground_body = None
-            self.gravity = None
-            self.scene.draw_gravity()
 
         self.stop_simulation()
-
-        ctx.UpdateCurrentViewer()
-        self.display.View.Redraw()
         self.rebuild_tree()
 
     ## Body finder (for face selection)
@@ -822,20 +800,8 @@ class MainWindow(QMainWindow):
 
     ## STEP Loading sequence
     def load_step(self,path):
-        parts = read_step_bodies(path)
-        self.clear_scene()
-        with open(path, "rb") as f:
-            self.step_bytes = f.read()
-        for i, (name, shape) in enumerate(parts):
-            body = Body(name or "Unnamed")
-            body.index = i
-            body.source_name = name
-            body.shape = shape
-            self.scene.compute_properties(body)
-            self.scene.draw_body_frame(body)
-            body.ais = self.display.DisplayShape(shape, update = False)[0]
-            self.bodies.append(body)
-            self.scene.style_body(body)
+        self.scene.load_step(path)
+        self.reset_ui()
         self.rebuild_tree()
         self.display.FitAll()
         self.display.SetSelectionModeFace()
@@ -973,10 +939,6 @@ class MainWindow(QMainWindow):
         self.slider_body.joint.value = value
         self.scene.update_positions()
 
-
-
-    
-
     ## Reset Pose
     def reset_pose(self):
         for body in self.bodies:
@@ -1020,22 +982,14 @@ class MainWindow(QMainWindow):
         self.rebuild_tree()
         self.log(f"{body.name}: motion link flipped")
 
-
-
-
     ## Clear scene
-    def clear_scene(self):
-        self.display.Context.RemoveAll(False)
+    def reset_ui(self):
         self.stop_simulation()
-        self.bodies = []
-        self.ground_body = None
         self.pending_child = None
         self.pending_orient = None
         self.pending_link = None
         self.slider_body = None
         self.joint_slider.setEnabled(False)
-        self.gravity = None
-        self.gravity_ais = None
         self.dyn = None
 
     ## Find direction on a face
