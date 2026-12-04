@@ -4,6 +4,19 @@ from OCC.Core.gp import gp_Trsf, gp_Vec, gp_Ax2
 from OCC.Core.TopLoc import TopLoc_Location
 from OCC.Core.GProp import GProp_GProps
 from OCC.Core.BRepGProp import brepgprop
+from OCC.Core.AIS import AIS_Trihedron
+from OCC.Core.Geom import Geom_Axis2Placement
+from OCC.Core.Prs3d import (Prs3d_DatumParts_XAxis, Prs3d_DatumParts_YAxis, Prs3d_DatumParts_ZAxis,
+                            Prs3d_DatumParts_XArrow, Prs3d_DatumParts_YArrow, Prs3d_DatumParts_ZArrow,
+                            Prs3d_DatumParts_Origin, Prs3d_DM_Shaded)
+from OCC.Core.TCollection import TCollection_ExtendedString
+from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_RGB
+from OCC.Core.Graphic3d import Graphic3d_MaterialAspect, Graphic3d_NOM_PLASTIC, Graphic3d_ZLayerId_Topmost
+from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakeCone
+from OCC.Core.BRepAlgoAPI import BRepAlgoAPI_Fuse
+
+from preferences import AXIS_COLORS
 
 class Scene:
     def __init__(self, prefs):
@@ -66,3 +79,125 @@ class Scene:
         body.volume = props.Mass()
         body.cog = props.CentreOfMass()
         body.inertia = props.MatrixOfInertia()
+
+    ## Make trihedron for bodyframes
+    def make_trihedron(self, frame, size):
+        t = AIS_Trihedron(Geom_Axis2Placement(frame))
+        t.SetSize(size)
+        t.SetDatumDisplayMode(Prs3d_DM_Shaded)               # solid arrows instead of lines
+        parts = [(1, Prs3d_DatumParts_XAxis, Prs3d_DatumParts_XArrow),
+                 (2, Prs3d_DatumParts_YAxis, Prs3d_DatumParts_YArrow),
+                 (3, Prs3d_DatumParts_ZAxis, Prs3d_DatumParts_ZArrow)]
+        for number, axis_part, arrow_part in parts:
+            r, g, b = AXIS_COLORS[number]
+            colour = Quantity_Color(r, g, b, Quantity_TOC_RGB)
+            t.SetDatumPartColor(axis_part, colour)           # the shaft...
+            t.SetDatumPartColor(arrow_part, colour)          # ...and its arrowhead
+            t.SetLabel(axis_part, TCollection_ExtendedString(str(number)))
+        t.SetDatumPartColor(Prs3d_DatumParts_Origin, Quantity_Color(0.8, 0.8, 0.8, Quantity_TOC_RGB))
+        return t
+
+    ## Draw body frames
+    def draw_body_frame(self, body):
+        ctx = self.display.Context
+        if body.frame_ais is not None:
+            ctx.Remove(body.frame_ais, False)
+        size = self.prefs.get("appearance/ground_frame_size") if body is self.ground_body else self.prefs.get("appearance/frame_size")
+        body.frame_ais = self.make_trihedron(self.body_frame(body), size)
+        ctx.Display(body.frame_ais, False)
+        ctx.SetZLayer(body.frame_ais, Graphic3d_ZLayerId_Topmost)
+        ctx.Deactivate(body.frame_ais)
+        self.set_shown(body.frame_ais, body.visible and self.show_frames)
+        self.display.Context.UpdateCurrentViewer()
+
+    ## Draw joint axis
+    def draw_joint_axis(self, body):
+        half_length = self.prefs.get("appearance/axis_half_length")
+        ctx = self.display.Context
+        if body.axis_ais is not None:
+            ctx.Remove(body.axis_ais, False)
+            body.axis_ais = None
+        if body.joint is None:
+            ctx.UpdateCurrentViewer()
+            return
+
+        p = body.joint.axis.Location()
+        v = gp_Vec(body.joint.axis.Direction()).Multiplied(half_length)
+        if body.joint.kind == "revolute":
+            start, end = p.Translated(v.Reversed()), p.Translated(v)
+        else:
+            start, end = p, p.Translated(v)
+
+        edge = BRepBuilderAPI_MakeEdge(start, end).Edge()
+        body.axis_ais = self.display.DisplayShape(edge, update = False)[0]
+        r, g, b = self.prefs.get("appearance/joint_axis_color")
+        ctx.SetColor(body.axis_ais, Quantity_Color(r,g,b, Quantity_TOC_RGB), False)
+        ctx.SetWidth(body.axis_ais, self.prefs.get("appearance/joint_axis_thickness"), False)
+        ctx.Deactivate(body.axis_ais)
+        self.set_shown(body.axis_ais, body.visible and self.show_axes)
+        ctx.UpdateCurrentViewer()
+
+    ## Draw gravity
+    def draw_gravity(self):
+        shaft_length = self.prefs.get("appearance/gravity_shaft")
+        head_length = self.prefs.get("appearance/gravity_head")
+        ctx = self.display.Context
+        if self.gravity_ais is not None:
+            ctx.Remove(self.gravity_ais, False)
+            self.gravity_ais = None
+        if self.gravity is None or self.ground_body is None:
+            ctx.UpdateCurrentViewer()
+            return
+
+        frame = self.body_frame(self.ground_body)
+        axis,sign = self.gravity
+        d = {1: frame.XDirection(), 2: frame.YDirection(), 3: frame.Direction()}[axis]
+        if sign < 0:
+            d = d.Reversed()
+
+        gap = self.prefs.get("appearance/gravity_gap") * self.prefs.get("appearance/ground_frame_size")
+        start = frame.Location().Translated(gp_Vec(d).Multiplied(gap))
+        head_base = start.Translated(gp_Vec(d).Multiplied(shaft_length))
+        shaft = BRepPrimAPI_MakeCylinder(gp_Ax2(start,d), 1.5, shaft_length).Shape()
+        head = BRepPrimAPI_MakeCone(gp_Ax2(head_base, d), 4, 0, head_length).Shape()
+        arrow = BRepAlgoAPI_Fuse(shaft, head).Shape()
+
+        r, g, b = self.prefs.get("appearance/gravity_color")
+        self.gravity_ais = self.display.DisplayShape(arrow, update=False)[0]
+        ctx.SetColor(self.gravity_ais, Quantity_Color(r,g,b, Quantity_TOC_RGB), False)
+        ctx.SetZLayer(self.gravity_ais, Graphic3d_ZLayerId_Topmost)
+        ctx.Deactivate(self.gravity_ais)
+        self.set_shown(self.gravity_ais, self.show_gravity)
+        ctx.UpdateCurrentViewer()
+
+    ## Style body
+    def style_body(self, body, update = False):
+        if body.ais is None:
+            return
+        ctx = self.display.Context
+        ctx.SetMaterial(body.ais, Graphic3d_MaterialAspect(Graphic3d_NOM_PLASTIC), False)
+        key = "appearance/ground_color" if body is self.ground_body else "appearance/body_color"
+        r, g, b = self.prefs.get(key)
+        ctx.SetColor(body.ais, Quantity_Color(r,g,b, Quantity_TOC_RGB), False)
+        ctx.SetTransparency(body.ais, self.prefs.get("appearance/body_transparency"), update)
+
+    ## Display or erase helper
+    def set_shown(self,ais,shown):
+        if ais is None:
+            return
+        ctx = self.display.Context
+        if shown:
+            if not ctx.IsDisplayed(ais):
+                ctx.Display(ais, False)
+                ctx.Deactivate(ais)
+        else:
+            ctx.Erase(ais, False)
+
+    ## Refresh visibility
+    def refresh_visibility(self):
+        for body in self.bodies:
+            self.set_shown(body.frame_ais, body.visible and self.show_frames)
+            self.set_shown(body.axis_ais, body.visible and self.show_axes)
+        self.set_shown(self.gravity_ais, self.show_gravity)
+        self.display.Context.UpdateCurrentViewer()
+

@@ -485,7 +485,7 @@ class MainWindow(QMainWindow):
         self.rebuild_tree()
         self.log(f"{body.name}: {kind} link set")
 
-        self.draw_joint_axis(body)
+        self.scene.draw_joint_axis(body)
 
     ## Check if axis is aligned with frame (only inertial for now)
     def aligned_axis(self, d, frame, tol=1e-6):
@@ -508,32 +508,7 @@ class MainWindow(QMainWindow):
         t = gp_Vec(p, point).Dot(d)
         return p.Translated(d.Multiplied(t))
 
-    ## Draw joint axis
-    def draw_joint_axis(self, body):
-        half_length = self.prefs.get("appearance/axis_half_length")
-        ctx = self.display.Context
-        if body.axis_ais is not None:
-            ctx.Remove(body.axis_ais, False)
-            body.axis_ais = None
-        if body.joint is None:
-            ctx.UpdateCurrentViewer()
-            return
-
-        p = body.joint.axis.Location()
-        v = gp_Vec(body.joint.axis.Direction()).Multiplied(half_length)
-        if body.joint.kind == "revolute":
-            start, end = p.Translated(v.Reversed()), p.Translated(v)
-        else:
-            start, end = p, p.Translated(v)
-
-        edge = BRepBuilderAPI_MakeEdge(start, end).Edge()
-        body.axis_ais = self.display.DisplayShape(edge, update = False)[0]
-        r, g, b = self.prefs.get("appearance/joint_axis_color")
-        ctx.SetColor(body.axis_ais, Quantity_Color(r,g,b, Quantity_TOC_RGB), False)
-        ctx.SetWidth(body.axis_ais, self.prefs.get("appearance/joint_axis_thickness"), False)
-        ctx.Deactivate(body.axis_ais)
-        self.set_shown(body.axis_ais, body.visible and self.show_axes)
-        ctx.UpdateCurrentViewer()
+   
 
     ## Name directions
     def direction_text(self, body):
@@ -555,16 +530,16 @@ class MainWindow(QMainWindow):
         self.scene.update_positions()
         if self.slider_body is body:
             self.select_for_slider(body)
-        self.draw_joint_axis(body)
+        self.scene.draw_joint_axis(body)
         self.rebuild_tree()
         if old_ground is not None:
-            self.draw_body_frame(old_ground)
-        self.draw_body_frame(body)
-        self.draw_gravity()
+            self.scene.draw_body_frame(old_ground)
+        self.scene.draw_body_frame(body)
+        self.scene.draw_gravity()
 
         if old_ground is not None and old_ground is not body:
-            self.style_body(old_ground)
-        self.style_body(body, update = True)
+            self.scene.style_body(old_ground)
+        self.scene.style_body(body, update = True)
 
     ## Selecting bodies in the tree
     def on_tree_click(self, item, column):
@@ -779,8 +754,8 @@ class MainWindow(QMainWindow):
         ctx = self.display.Context
         if body.ais is not None:
             ctx.Display(body.ais, False)
-        self.set_shown(body.frame_ais, self.show_frames)
-        self.set_shown(body.axis_ais, self.show_axes)
+        self.scene.set_shown(body.frame_ais, self.show_frames)
+        self.scene.set_shown(body.axis_ais, self.show_axes)
         ctx.UpdateCurrentViewer()
 
     def delete_body(self, body):
@@ -815,7 +790,7 @@ class MainWindow(QMainWindow):
         if body is self.ground_body:
             self.ground_body = None
             self.gravity = None
-            self.draw_gravity()
+            self.scene.draw_gravity()
 
         self.stop_simulation()
 
@@ -857,10 +832,10 @@ class MainWindow(QMainWindow):
             body.source_name = name
             body.shape = shape
             self.scene.compute_properties(body)
-            self.draw_body_frame(body)
+            self.scene.draw_body_frame(body)
             body.ais = self.display.DisplayShape(shape, update = False)[0]
             self.bodies.append(body)
-            self.style_body(body)
+            self.scene.style_body(body)
         self.rebuild_tree()
         self.display.FitAll()
         self.display.SetSelectionModeFace()
@@ -1016,7 +991,7 @@ class MainWindow(QMainWindow):
         if body.joint is None:
             return
         body.joint = None
-        self.draw_joint_axis(body)
+        self.scene.draw_joint_axis(body)
         self.scene.update_positions()
         if self.slider_body is body:
             self.select_for_slider(body)
@@ -1038,42 +1013,15 @@ class MainWindow(QMainWindow):
         body.joint.axis.Reverse()
         body.joint.min, body.joint.max = -body.joint.max, -body.joint.min
         body.joint.value = - body.joint.value
-        self.draw_joint_axis(body)
+        self.scene.draw_joint_axis(body)
         self.scene.update_positions()
         if self.slider_body is body:
             self.select_for_slider(body)
         self.rebuild_tree()
         self.log(f"{body.name}: motion link flipped")
 
-    ## Make trihedron for bodyframes
-    def make_trihedron(self, frame, size):
-        t = AIS_Trihedron(Geom_Axis2Placement(frame))
-        t.SetSize(size)
-        t.SetDatumDisplayMode(Prs3d_DM_Shaded)               # solid arrows instead of lines
-        parts = [(1, Prs3d_DatumParts_XAxis, Prs3d_DatumParts_XArrow),
-                 (2, Prs3d_DatumParts_YAxis, Prs3d_DatumParts_YArrow),
-                 (3, Prs3d_DatumParts_ZAxis, Prs3d_DatumParts_ZArrow)]
-        for number, axis_part, arrow_part in parts:
-            r, g, b = AXIS_COLORS[number]
-            colour = Quantity_Color(r, g, b, Quantity_TOC_RGB)
-            t.SetDatumPartColor(axis_part, colour)           # the shaft...
-            t.SetDatumPartColor(arrow_part, colour)          # ...and its arrowhead
-            t.SetLabel(axis_part, TCollection_ExtendedString(str(number)))
-        t.SetDatumPartColor(Prs3d_DatumParts_Origin, Quantity_Color(0.8, 0.8, 0.8, Quantity_TOC_RGB))
-        return t
 
-    ## Draw body frames
-    def draw_body_frame(self, body):
-        ctx = self.display.Context
-        if body.frame_ais is not None:
-            ctx.Remove(body.frame_ais, False)
-        size = self.prefs.get("appearance/ground_frame_size") if body is self.ground_body else self.prefs.get("appearance/frame_size")
-        body.frame_ais = self.make_trihedron(self.scene.body_frame(body), size)
-        ctx.Display(body.frame_ais, False)
-        ctx.SetZLayer(body.frame_ais, Graphic3d_ZLayerId_Topmost)
-        ctx.Deactivate(body.frame_ais)
-        self.set_shown(body.frame_ais, body.visible and self.show_frames)
-        self.display.Context.UpdateCurrentViewer()
+
 
     ## Clear scene
     def clear_scene(self):
@@ -1133,14 +1081,14 @@ class MainWindow(QMainWindow):
         body.frame_z = frame.Direction()
         body.frame_x = frame.XDirection()
 
-        self.draw_body_frame(body)
+        self.scene.draw_body_frame(body)
         self.log(f"{body.name}: frame axis {axis_index} oriented along face")
 
         if body.joint is not None and self.aligned_axis(body.joint.axis.Direction(), self.scene.body_frame(body)) is None:
             self.log(f"Warning: {body.name}'s motion link is no longer along a frame axis")
 
         if body is self.ground_body:
-            self.draw_gravity()
+            self.scene.draw_gravity()
         self.rebuild_tree()
 
     ## Start orienting frame
@@ -1299,10 +1247,10 @@ class MainWindow(QMainWindow):
         self.gravity = tuple(g) if g is not None else None
 
         for body in self.bodies:
-            self.draw_body_frame(body)
-            self.draw_joint_axis(body)
-            self.style_body(body)
-        self.draw_gravity()
+            self.scene.draw_body_frame(body)
+            self.scene.draw_joint_axis(body)
+            self.scene.style_body(body)
+        self.scene.draw_gravity()
         self.rebuild_tree()
         self.scene.update_positions()
 
@@ -1315,41 +1263,9 @@ class MainWindow(QMainWindow):
             exp.Next()
         return faces
 
-    def draw_gravity(self):
-        shaft_length = self.prefs.get("appearance/gravity_shaft")
-        head_length = self.prefs.get("appearance/gravity_head")
-        ctx = self.display.Context
-        if self.gravity_ais is not None:
-            ctx.Remove(self.gravity_ais, False)
-            self.gravity_ais = None
-        if self.gravity is None or self.ground_body is None:
-            ctx.UpdateCurrentViewer()
-            return
-
-        frame = self.scene.body_frame(self.ground_body)
-        axis,sign = self.gravity
-        d = {1: frame.XDirection(), 2: frame.YDirection(), 3: frame.Direction()}[axis]
-        if sign < 0:
-            d = d.Reversed()
-
-        gap = self.prefs.get("appearance/gravity_gap") * self.prefs.get("appearance/ground_frame_size")
-        start = frame.Location().Translated(gp_Vec(d).Multiplied(gap))
-        head_base = start.Translated(gp_Vec(d).Multiplied(shaft_length))
-        shaft = BRepPrimAPI_MakeCylinder(gp_Ax2(start,d), 1.5, shaft_length).Shape()
-        head = BRepPrimAPI_MakeCone(gp_Ax2(head_base, d), 4, 0, head_length).Shape()
-        arrow = BRepAlgoAPI_Fuse(shaft, head).Shape()
-
-        r, g, b = self.prefs.get("appearance/gravity_color")
-        self.gravity_ais = self.display.DisplayShape(arrow, update=False)[0]
-        ctx.SetColor(self.gravity_ais, Quantity_Color(r,g,b, Quantity_TOC_RGB), False)
-        ctx.SetZLayer(self.gravity_ais, Graphic3d_ZLayerId_Topmost)
-        ctx.Deactivate(self.gravity_ais)
-        self.set_shown(self.gravity_ais, self.show_gravity)
-        ctx.UpdateCurrentViewer()
-
     def set_gravity(self, axis, sign):
         self.gravity = (axis, sign)
-        self.draw_gravity()
+        self.scene.draw_gravity()
         name = f"e{axis}" if sign > 0 else f"-e{axis}"
         self.log(f"Gravity set to {name} of ground frame")
 
@@ -1601,16 +1517,7 @@ class MainWindow(QMainWindow):
     def on_slider_released(self):
         self.servo = None
 
-    ## Style body
-    def style_body(self, body, update = False):
-        if body.ais is None:
-            return
-        ctx = self.display.Context
-        ctx.SetMaterial(body.ais, Graphic3d_MaterialAspect(Graphic3d_NOM_PLASTIC), False)
-        key = "appearance/ground_color" if body is self.ground_body else "appearance/body_color"
-        r, g, b = self.prefs.get(key)
-        ctx.SetColor(body.ais, Quantity_Color(r,g,b, Quantity_TOC_RGB), False)
-        ctx.SetTransparency(body.ais, self.prefs.get("appearance/body_transparency"), update)
+
 
     ## Open preferences
     def open_preferences(self):
@@ -1623,10 +1530,10 @@ class MainWindow(QMainWindow):
     def apply_preferences(self):
         for body in self.bodies:
             if body.ais is not None:
-                self.style_body(body)
-            self.draw_body_frame(body)
-            self.draw_joint_axis(body)
-        self.draw_gravity()
+                self.scene.style_body(body)
+            self.scene.draw_body_frame(body)
+            self.scene.draw_joint_axis(body)
+        self.scene.draw_gravity()
         self.scene.update_positions()
         self.display.Context.UpdateCurrentViewer()
         self.log("Preferences Applied")
@@ -1655,7 +1562,7 @@ class MainWindow(QMainWindow):
         frame.parent = parent
 
         self.bodies.append(frame)
-        self.draw_body_frame(frame)
+        self.scene.draw_body_frame(frame)
         self.rebuild_tree()
         self.log(f"Added {frame.name} on {parent.name}")
 
@@ -1703,26 +1610,7 @@ class MainWindow(QMainWindow):
 
     def set_view_flag(self,flag,on):
         setattr(self,flag,on)
-        self.refresh_visibility()
-
-    ## Display or erase helper
-    def set_shown(self,ais,shown):
-        if ais is None:
-            return
-        ctx = self.display.Context
-        if shown:
-            if not ctx.IsDisplayed(ais):
-                ctx.Display(ais, False)
-                ctx.Deactivate(ais)
-        else:
-            ctx.Erase(ais, False)
-
-    def refresh_visibility(self):
-        for body in self.bodies:
-            self.set_shown(body.frame_ais, body.visible and self.show_frames)
-            self.set_shown(body.axis_ais, body.visible and self.show_axes)
-        self.set_shown(self.gravity_ais, self.show_gravity)
-        self.display.Context.UpdateCurrentViewer()
+        self.scene.refresh_visibility()
 
     ## Spacemouse Current view
     def current_view(self):
