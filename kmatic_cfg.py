@@ -408,6 +408,7 @@ class MainWindow(QMainWindow):
         self.SIM_DT = self.prefs.get("simulation/step_s")
         self.FRAME_MS = self.prefs.get("simulation/frame_ms")
         self.servo = None
+        self.pending_link = None
 
     ## Class attributes
     BODY_MATRICES = ["E (relative)", "E (absolute)", "Psi", "Omega"]
@@ -566,6 +567,10 @@ class MainWindow(QMainWindow):
                 a = orient_menu.addAction(f"Axis {i}")
                 a.triggered.connect(lambda checked = False, i=i: self.start_orient(body, i))
 
+            # Create massless frame
+            menu.addSeparator()
+            add_frame = menu.addAction("Add massless frame here")
+            add_frame.triggered.connect(lambda: self.add_massless_frame(body,face))
             menu.exec_(self.viewer.mapToGlobal(pos))
 
     ## Text helper
@@ -736,7 +741,7 @@ class MainWindow(QMainWindow):
             label = item.data(0, Qt.UserRole + 1)
 
             # Edit
-            if label in ("Mass", "Limit min", "Limit max"):
+            if label in ("Mass", "Limit min", "Limit max") and not (label == "Mass" and body.massless):
                 edit = menu.addAction("Edit")
                 edit.triggered.connect(lambda: self.click_edit_properties(body, label))
 
@@ -776,6 +781,23 @@ class MainWindow(QMainWindow):
         # Remove Parent
         unparent = menu.addAction("Remove Parent")
         unparent.triggered.connect(lambda: self.unparent(body))
+
+        menu.addSeparator()
+
+        # Motion link from face
+        link_menu = menu.addMenu("Set Motion Link from Face")
+        for kind in ("revolute","prismatic"):
+            a = link_menu.addAction(kind.capitalize())
+            a.triggered.connect(lambda checked=False, k = kind: self.start_link_pick(body,k))
+
+        # Orient from face
+        orient_menu = menu.addMenu("Orient Frame")
+        closest = orient_menu.addAction("Closest Axis")
+        closest.triggered.connect(lambda: self.start_orient(body, None))
+        orient_menu.addSeparator()
+        for i in (1,2,3):
+            a = orient_menu.addAction(f"Axis {i}")
+            a.triggered.connect(lambda checked=False, i=i: self.start_orient(body, i))
 
         menu.addSeparator()
 
@@ -915,11 +937,17 @@ class MainWindow(QMainWindow):
         
         if self.pending_child is body:
             self.pending_child = None
+
         if self.pending_orient is not None and self.pending_orient[0] is body:
             self.pending_orient = None
+
+        if self.pending_link is not None and self.pending_link[0] is body:
+            self.pending_link = None
+        
         if self.slider_body is body:
             self.slider_body = None
             self.joint_slider.setEnabled(False)
+        
         if body is self.ground_body:
             self.ground_body = None
             self.gravity = None
@@ -934,13 +962,14 @@ class MainWindow(QMainWindow):
     ## Body finder (for face selection)
     def find_body(self,face):
         # Exact match, works for bodies with Identity transformation
-        for body in self.bodies:
+        solids = [b for b in self.bodies if not b.massless]
+        for body in solids:
             for f in self.faces_of(body):
                 if f.IsSame(face):
                     return body
                 
         # Same face, ignorig position
-        candidates = [b for b in self.bodies if any(f.IsPartner(face) for f in self.faces_of(b))]
+        candidates = [b for b in solids if any(f.IsPartner(face) for f in self.faces_of(b))]
         if len(candidates) == 0:
             return
         if len(candidates) == 1:
@@ -997,6 +1026,12 @@ class MainWindow(QMainWindow):
                 self.orient_frame(body, axis_index, face)
                 return
 
+            if self.pending_link is not None:
+                body, kind = self.pending_link
+                self.pending_link = None
+                self.set_joint(body,face,kind)
+                return
+
             surf = BRepAdaptor_Surface(face)
             kind = surf.GetType()
             if kind == GeomAbs_Plane:
@@ -1024,6 +1059,8 @@ class MainWindow(QMainWindow):
     ## Write propery text in subs of tree
     def property_text(self, body, label):
         if label == "Mass":
+            if body.massless:
+                return "No mass"
             mass = body.volume * body.density * 1e-3
             return f"{mass:.2f}g"
         if label == "Inertia":
@@ -1163,6 +1200,7 @@ class MainWindow(QMainWindow):
             self.select_for_slider(body)
         self.rebuild_tree()
         self.log(f"{body.name}: joint limits {'on' if limited else 'off'}")
+   
     ## Flip motion link axis
     def flip_axis(self, body):
         if body.joint is None:
@@ -1196,7 +1234,8 @@ class MainWindow(QMainWindow):
 
     ## Build body frame
     def body_frame(self, body):
-        return gp_Ax2(body.cog, body.frame_z, body.frame_x)
+        origin = body.origin if body.massless else body.cog
+        return gp_Ax2(origin, body.frame_z, body.frame_x)
 
     ## Draw body frames
     def draw_body_frame(self, body):
@@ -1218,12 +1257,12 @@ class MainWindow(QMainWindow):
         self.ground_body = None
         self.pending_child = None
         self.pending_orient = None
+        self.pending_link = None
         self.slider_body = None
         self.joint_slider.setEnabled(False)
         self.gravity = None
         self.gravity_ais = None
         self.dyn = None
-        
 
     ## Find direction on a face
     def face_direction(self, face):
@@ -1281,6 +1320,7 @@ class MainWindow(QMainWindow):
     ## Start orienting frame
     def start_orient(self, body, axis_index):
         self.reset_pose()
+        self.pending_link = None
         self.pending_orient = (body,axis_index)
         which = "the closest axis" if axis_index is None else f"axis {axis_index}"
         self.log(f"Click a face to orient {which} of {body.name}")
@@ -1313,6 +1353,8 @@ class MainWindow(QMainWindow):
             "frame_z" : dir_to_list(body.frame_z),
             "frame_x" : dir_to_list(body.frame_x),
             "joint" : None,
+            "massless": body.massless,
+            "origin": pnt_to_list(body.origin) if body.massless else None,
         }
         if body.joint is not None:
             j = body.joint
@@ -1390,6 +1432,15 @@ class MainWindow(QMainWindow):
         for body in list(self.bodies):
             if body.index not in saved_indices:
                 self.delete_body(body)
+
+
+        for bd in data["bodies"]:
+            if bd.get("massless"):
+                frame = Body(bd["name"])
+                frame.massless = True
+                frame.index = bd["index"]
+                frame.origin = list_to_pnt(bd["origin"])
+                self.bodies.append(frame)
 
         by_index = {b.index: b for b in self.bodies}
         
@@ -1501,11 +1552,15 @@ class MainWindow(QMainWindow):
         p_rel = [dot(axes_p[i], offset) * 1e-3 for i in range(3)]
 
         # Inertia is calculated in world axis and rotated back to body frame via: R^T * I * R
-        k = body.density * 1e-12
-        I = body.inertia
-        J = [[k * sum(axes_c[i].Coord(a + 1) * I.Value(a + 1, b + 1) * axes_c[j].Coord(b + 1)
-                      for a in range(3) for b in range(3))
-                        for j in range(3)] for i in range(3)]
+        if body.massless:
+            mass, J = None, None
+        else:
+            k = body.density * 1e-12
+            I = body.inertia
+            J = [[k * sum(axes_c[i].Coord(a + 1) * I.Value(a + 1, b + 1) * axes_c[j].Coord(b + 1)
+                            for a in range(3) for b in range(3))
+                            for j in range(3)] for i in range(3)]
+            mass = body.volume * body.density * 1e-6
 
         # Joint
         joint = None
@@ -1542,7 +1597,7 @@ class MainWindow(QMainWindow):
             "R_rel" : R_rel,
             "p_rel" : p_rel,
             "joint" : joint,
-            "mass" : body.volume * body.density * 1e-6,
+            "mass" : mass,
             "inertia" : J,
         }
 
@@ -1736,6 +1791,8 @@ class MainWindow(QMainWindow):
 
     ## Style body
     def style_body(self, body, update = False):
+        if body.ais is None:
+            return
         ctx = self.display.Context
         ctx.SetMaterial(body.ais, Graphic3d_MaterialAspect(Graphic3d_NOM_PLASTIC), False)
         key = "appearance/ground_color" if body is self.ground_body else "appearance/body_color"
@@ -1762,6 +1819,42 @@ class MainWindow(QMainWindow):
         self.display.Context.UpdateCurrentViewer()
         self.log("Preferences Applied")
 
+    ## Add intermediate/massless frame
+    def add_massless_frame(self,parent,face):
+        d = self.face_direction(face)
+        if d is None:
+            self.log("Pick a flat or cylindrical face to place a massless frame")
+            return
+        self.reset_pose()
+
+        surf = BRepAdaptor_Surface(face)
+        if surf.GetType() == GeomAbs_Cylinder:
+            origin = self.project_axis(self.face_centre(face), surf.Cylinder().Axis())
+        else:
+            origin = self.face_centre(face)
+
+        n = sum(1 for b in self.bodies if b.massless) + 1
+        frame = Body(f"Frame {n}")
+        frame.massless = True
+        frame.index = min([b.index for b in self.bodies if b.massless] + [0]) - 1
+        frame.origin = origin
+        axes = gp_Ax2(origin, d)
+        frame.frame_z, frame.frame_x = axes.Direction(), axes.XDirection()
+        frame.parent = parent
+
+        self.bodies.append(frame)
+        self.draw_body_frame(frame)
+        self.rebuild_tree()
+        self.log(f"Added {frame.name} on {parent.name}")
+
+    ## Start Motion link picking from tree
+    def start_link_pick(self, body, kind):
+        self.reset_pose()
+        self.pending_orient = None
+        self.pending_link = (body, kind)
+        self.log(f"Click a face to define the {kind} link of {body.name}")
+
+
 class Body:
     def __init__(self,name):
         self.name = name
@@ -1782,6 +1875,8 @@ class Body:
         self.frame_z = gp_Dir(0,0,1)
         self.frame_x = gp_Dir(1,0,0)
         self.frame_ais = None
+        self.massless = None
+        self.origin = None
 
         # Save state
         self.index = None

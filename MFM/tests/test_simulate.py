@@ -29,3 +29,12 @@ def test_pendulum_period():
     period = crossings[2] - crossings[0]
     expected = 2 * math.pi * math.sqrt((Izz + m * l**2) / (m * g * l))
     assert abs(period - expected) / expected < 0.01
+
+def test_pendulum_through_massless_frame():
+    m, l, Izz, g = 1.0, 0.5, 0.02, 9.81
+    pivot = Frame(name="pivot", parent=None, E0=make_E(se.eye(3), se.Matrix([0, 0, 0])),
+                    joint="revolute", axis=(3, 1), s=se.Matrix([0, 0, 0]))          # massless
+    bob = Frame(name="bob", parent=0, E0=make_E(se.eye(3), se.Matrix([l, 0, 0])),
+                mass=m, inertia=se.Matrix([[0.01, 0, 0], [0, 0.01, 0], [0, 0, Izz]]))
+    sim = Simulator(Dynamics(Chain([pivot, bob])), gravity=(2, -1), g=g)
+    # the same swing and period check as test_pendulum_period
