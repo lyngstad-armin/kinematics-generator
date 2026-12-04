@@ -1736,21 +1736,6 @@ class MainWindow(QMainWindow):
         self.play_button.setText("Simulate")
         self.reset_pose()
 
-    ## Apply limits to simulated links
-    def apply_limits(self, q ,qd):
-        """Hard stops as plastic impacts: stop the coordinate with an impulse,
-        and let the rest of the chain respon throguh M*."""
-        for i, k in enumerate(self.dyn.chain.coord_frame):
-            if self.dyn.chain.frames[k].limits is None:
-                continue
-            lo, hi = self.dyn.chain.frames[k].limits
-            moving_into = (q[i] <= lo and qd[i] < 0) or (q[i] >= hi and qd[i] > 0)
-            q[i] = min(max(q[i], lo), hi)
-            if moving_into:
-                Minv = np.linalg.inv(self.sim.mass_matrix(q))
-                qd = qd - Minv[:, i] * (qd[i] / Minv[i, i])
-        return q, qd
-
     ## Step the sim forwards
     def sim_tick(self):
         q, qd = self.sim_state
@@ -1763,7 +1748,7 @@ class MainWindow(QMainWindow):
                     tau = np.zeros(len(q))
                     tau[i] = self.servo_k[i] * (target - q[i]) - self.servo_c[i] * qd[i]
                 q, qd = self.sim.step(q,qd,self.SIM_DT, tau)
-                q, qd = self.apply_limits(q, qd)
+                q, qd = self.sim.apply_limits(q, qd)
         except np.linalg.LinAlgError:
             self.log("Simulation stopped: the mass matrix became singular")
             self.stop_simulation()
