@@ -65,6 +65,9 @@ from PyQt5.QtCore import QSettings
 from PyQt5.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QDoubleSpinBox, QColorDialog
 from PyQt5.QtGui import QColor
 
+## Toolbar imports
+from PyQt5.QtWidgets import QToolBar, QToolButton, QGroupBox, QAction
+
 ## Frame customization imports
 from OCC.Core.Prs3d import (Prs3d_DatumParts_XAxis, Prs3d_DatumParts_YAxis, Prs3d_DatumParts_ZAxis,
                             Prs3d_DatumParts_XArrow, Prs3d_DatumParts_YArrow, Prs3d_DatumParts_ZArrow,
@@ -310,7 +313,14 @@ class MainWindow(QMainWindow):
         self.matrix_page = QWidget()
 
         self.tabs = QTabWidget()
-        self.tabs.addTab(self.viewer, "Kinematic Tree")
+        ## Toolbar above viewer
+        view_page = QWidget()
+        view_layout = QVBoxLayout(view_page)
+        view_layout.setContentsMargins(0,0,0,0)
+        view_layout.setSpacing(0)
+        view_layout.addWidget(self.make_view_toolbar())
+        view_layout.addWidget(self.viewer)
+        self.tabs.addTab(view_page, "Kinematic Tree")
         self.tabs.addTab(self.matrix_page, "Matrices")
         self.tabs.currentChanged.connect(self.on_tab_changed)
         self.setCentralWidget(self.tabs)
@@ -409,6 +419,9 @@ class MainWindow(QMainWindow):
         self.FRAME_MS = self.prefs.get("simulation/frame_ms")
         self.servo = None
         self.pending_link = None
+        self.show_gravity = True
+        self.show_frames = True
+        self.show_axes = True
 
     ## Class attributes
     BODY_MATRICES = ["E (relative)", "E (absolute)", "Psi", "Omega"]
@@ -666,6 +679,7 @@ class MainWindow(QMainWindow):
         ctx.SetColor(body.axis_ais, Quantity_Color(r,g,b, Quantity_TOC_RGB), False)
         ctx.SetWidth(body.axis_ais, self.prefs.get("appearance/joint_axis_thickness"), False)
         ctx.Deactivate(body.axis_ais)
+        self.set_shown(body.axis_ais, body.visible and self.show_axes)
         ctx.UpdateCurrentViewer()
 
     ## Name directions
@@ -903,6 +917,7 @@ class MainWindow(QMainWindow):
             self.add_body_item(child)
 
     def hide_body(self, body):
+        body.visible = True
         ctx = self.display.Context
         for ais in (body.ais, body.axis_ais, body.frame_ais):
             if ais is not None:
@@ -910,13 +925,12 @@ class MainWindow(QMainWindow):
         ctx.UpdateCurrentViewer()
 
     def show_body(self, body):
+        body.visible = True
         ctx = self.display.Context
         if body.ais is not None:
             ctx.Display(body.ais, False)
-        for ais in (body.axis_ais, body.frame_ais):
-            if ais is not None:
-                ctx.Display(ais,False)
-                ctx.Deactivate(ais)
+        self.set_shown(body.frame_ais, self.show_frames)
+        self.set_shown(body.axis_ais, self.show_axes)
         ctx.UpdateCurrentViewer()
 
     def delete_body(self, body):
@@ -1247,6 +1261,7 @@ class MainWindow(QMainWindow):
         ctx.Display(body.frame_ais, False)
         ctx.SetZLayer(body.frame_ais, Graphic3d_ZLayerId_Topmost)
         ctx.Deactivate(body.frame_ais)
+        self.set_shown(body.frame_ais, body.visible and self.show_frames)
         self.display.Context.UpdateCurrentViewer()
 
     ## Clear scene
@@ -1518,6 +1533,7 @@ class MainWindow(QMainWindow):
         ctx.SetColor(self.gravity_ais, Quantity_Color(r,g,b, Quantity_TOC_RGB), False)
         ctx.SetZLayer(self.gravity_ais, Graphic3d_ZLayerId_Topmost)
         ctx.Deactivate(self.gravity_ais)
+        self.set_shown(self.gravity_ais, self.show_gravity)
         ctx.UpdateCurrentViewer()
 
     def set_gravity(self, axis, sign):
@@ -1854,6 +1870,65 @@ class MainWindow(QMainWindow):
         self.pending_link = (body, kind)
         self.log(f"Click a face to define the {kind} link of {body.name}")
 
+    def make_group(self, title, actions):
+        box = QGroupBox(title)
+        row = QHBoxLayout(box)
+        row.setContentsMargins(4,2,4,2)
+        for action in actions:
+            button = QToolButton()
+            button.setDefaultAction(action)
+            row.addWidget(button)
+        return box
+    
+    ## Make view toolbar
+    def make_view_toolbar(self):
+
+        views = []
+        for text, view in [("Fit","FitAll"),("Iso","View_Iso"),("Front", "View_Front"),("Top","View_Top"),("Right","View_Right")]:
+            a = QAction(text, self)
+            a.triggered.connect(lambda checked = False, v = view: getattr(self.display, v)())
+            views.append(a)
+        
+
+        # Visibility
+        visibility = []
+        for text, flag in [("Frames","show_frames"),("Motion Links","show_axes"),("Gravity","show_gravity")]:
+            a = QAction(text, self)
+            a.setCheckable(True)
+            a.setChecked(True)
+            a.toggled.connect(lambda on, f=flag: self.set_view_flag(f, on))
+            visibility.append(a)
+
+        bar = QToolBar()
+        bar.addWidget(self.make_group("View",views))
+        bar.addSeparator()
+        bar.addWidget(self.make_group("Show",visibility))
+        return bar
+
+    def set_view_flag(self,flag,on):
+        setattr(self,flag,on)
+        self.refresh_visibility()
+
+    ## Display or erase helper
+    def set_shown(self,ais,shown):
+        if ais is None:
+            return
+        ctx = self.display.Context
+        if shown:
+            if not ctx.IsDisplayed(ais):
+                ctx.Display(ais, False)
+                ctx.Deactivate(ais)
+        else:
+            ctx.Erase(ais, False)
+
+    def refresh_visibility(self):
+        for body in self.bodies:
+            self.set_shown(body.frame_ais, body.visible and self.show_frames)
+            self.set_shown(body.axis_ais, body.visible and self.show_axes)
+        self.set_shown(self.gravity_ais, self.show_gravity)
+        self.display.Context.UpdateCurrentViewer()
+
+
 
 class Body:
     def __init__(self,name):
@@ -1863,6 +1938,7 @@ class Body:
         self.item = None
         self.parent = None
         self.axis_ais = None
+        self.visible = True
 
         # Properties
         self.volume = None
@@ -1875,7 +1951,7 @@ class Body:
         self.frame_z = gp_Dir(0,0,1)
         self.frame_x = gp_Dir(1,0,0)
         self.frame_ais = None
-        self.massless = None
+        self.massless = False
         self.origin = None
 
         # Save state
