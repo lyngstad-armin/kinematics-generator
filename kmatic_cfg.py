@@ -67,7 +67,7 @@ from PyQt5.QtGui import QColor
 
 ## Toolbar imports
 from PyQt5.QtWidgets import QToolBar, QToolButton, QGroupBox, QAction
-#from spacemouse_nav import SpaceMouseNav
+from spacemouse_nav import SpaceMouseNav
 
 ## Frame customization imports
 from OCC.Core.Prs3d import (Prs3d_DatumParts_XAxis, Prs3d_DatumParts_YAxis, Prs3d_DatumParts_ZAxis,
