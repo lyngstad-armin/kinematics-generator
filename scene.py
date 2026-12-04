@@ -17,6 +17,7 @@ from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakeCone
 from OCC.Core.BRepAlgoAPI import BRepAlgoAPI_Fuse
 
 from preferences import AXIS_COLORS
+from model import dir_to_list, pnt_to_list
 
 class Scene:
     def __init__(self, prefs):
@@ -200,4 +201,40 @@ class Scene:
             self.set_shown(body.axis_ais, body.visible and self.show_axes)
         self.set_shown(self.gravity_ais, self.show_gravity)
         self.display.Context.UpdateCurrentViewer()
+
+    ## Pack body to dict
+    def body_to_dict(self, body):
+        data = {
+            "index" : body.index,
+            "source_name" : body.source_name,
+            "name" : body.name,
+            "parent" : body.parent.index if body.parent is not None else None,
+            "density" : body.density,
+            "frame_z" : dir_to_list(body.frame_z),
+            "frame_x" : dir_to_list(body.frame_x),
+            "joint" : None,
+            "massless": body.massless,
+            "origin": pnt_to_list(body.origin) if body.massless else None,
+        }
+        if body.joint is not None:
+            j = body.joint
+            data["joint"] = {
+                "kind" : j.kind,
+                "point" : pnt_to_list(j.axis.Location()),
+                "direction" : dir_to_list(j.axis.Direction()),
+                "min" : j.min,
+                "max" : j.max,
+                "limited": j.limited,
+            }
+        return data
+
+    ## Pack project to dict
+    def project_to_dict(self):
+        return {
+            "format" : 1,
+            "ground" : self.ground_body.index if self.ground_body is not None else None,
+            "bodies" : [self.body_to_dict(b) for b in self.bodies],
+            "gravity": list(self.gravity) if self.gravity is not None else None,
+        }
+    
 

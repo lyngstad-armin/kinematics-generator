@@ -77,7 +77,7 @@ from OCC.Core.Graphic3d import Graphic3d_MaterialAspect, Graphic3d_NOM_PLASTIC, 
 
 from model import Body, Joint, dir_to_list, list_to_dir, pnt_to_list, list_to_pnt, dot
 from preferences import Preferences, PreferencesDialog, AXIS_COLORS
-from step_io import read_step_bodies
+from step_io import read_step_bodies, write_kin, read_kin
 
 
 from scene import Scene
@@ -1116,41 +1116,6 @@ class MainWindow(QMainWindow):
     def expanded_keys(self):
         return {self.item_key(item) for item in self.all_items() if item.isExpanded()}
 
-    ## Pack body to dict
-    def body_to_dict(self, body):
-        data = {
-            "index" : body.index,
-            "source_name" : body.source_name,
-            "name" : body.name,
-            "parent" : body.parent.index if body.parent is not None else None,
-            "density" : body.density,
-            "frame_z" : dir_to_list(body.frame_z),
-            "frame_x" : dir_to_list(body.frame_x),
-            "joint" : None,
-            "massless": body.massless,
-            "origin": pnt_to_list(body.origin) if body.massless else None,
-        }
-        if body.joint is not None:
-            j = body.joint
-            data["joint"] = {
-                "kind" : j.kind,
-                "point" : pnt_to_list(j.axis.Location()),
-                "direction" : dir_to_list(j.axis.Direction()),
-                "min" : j.min,
-                "max" : j.max,
-                "limited": j.limited,
-            }
-        return data
-
-    ## Pack project to dict
-    def project_to_dict(self):
-        return {
-            "format" : 1,
-            "ground" : self.ground_body.index if self.ground_body is not None else None,
-            "bodies" : [self.body_to_dict(b) for b in self.bodies],
-            "gravity": list(self.gravity) if self.gravity is not None else None,
-        }
-
     ## Save project
     def on_save_project(self):
         if self.step_bytes is None:
@@ -1162,9 +1127,7 @@ class MainWindow(QMainWindow):
         if not path.endswith(".kin"):
             path += ".kin"
 
-        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-            z.writestr("model.step", self.step_bytes)
-            z.writestr("project.json", json.dumps(self.project_to_dict(), indent = 2))
+        write_kin(path, self.step_bytes, self.scene.project_to_dict())
         self.log(f"Project saved to {path}")
 
     ## Open saved project
@@ -1173,15 +1136,9 @@ class MainWindow(QMainWindow):
         if not path:
             return
         try:
-            with zipfile.ZipFile(path,"r") as z:
-                data = json.loads(z.read("project.json"))
-                step_bytes = z.read("model.step")
+            data, step_bytes = read_kin(path)
         except Exception as e:
             self.log(f"Could not open {path} : {e}")
-            return
-
-        if data.get("format") != 1:
-            self.log(f"Unsupported project format: {data.get('format')}")
             return
 
         ## Step reader needs a real file, make temp

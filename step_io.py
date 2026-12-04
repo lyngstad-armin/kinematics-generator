@@ -4,6 +4,20 @@ from OCC.Core.TDocStd import TDocStd_Document
 from OCC.Core.XCAFDoc import XCAFDoc_DocumentTool
 from OCC.Core.TDF import TDF_LabelSequence, TDF_Label
 from OCC.Core.IFSelect import IFSelect_RetDone
+import json, zipfile
+
+def write_kin(path, step_bytes, project):
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("model.step", step_bytes)
+        z.writestr("project.json", json.dumps(project, indent=2))
+
+def read_kin(path):
+    with zipfile.ZipFile(path,"r") as z:
+        data = json.loads(z.read("project.json"))
+        step_bytes = z.read("model.step")
+    if data.get("format") != 1:
+        raise ValueError(f"Unsupported project format: {data.get('format')}")
+    return data, step_bytes
 
 ## Read Step Body
 def read_step_bodies(path):
