@@ -1,6 +1,6 @@
 # What both apps show: bodies, locations, appearance. No editing in here
 import math
-from OCC.Core.gp import gp_Trsf, gp_Vec, gp_Ax2
+from OCC.Core.gp import gp_Trsf, gp_Vec, gp_Ax2, gp_Ax1
 from OCC.Core.TopLoc import TopLoc_Location
 from OCC.Core.GProp import GProp_GProps
 from OCC.Core.BRepGProp import brepgprop
@@ -17,8 +17,10 @@ from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakeCone
 from OCC.Core.BRepAlgoAPI import BRepAlgoAPI_Fuse
 
 from preferences import AXIS_COLORS
-from model import dir_to_list, pnt_to_list, Body
-from step_io import read_step_bodies
+from model import Body, Joint, dir_to_list, pnt_to_list, list_to_dir, list_to_pnt
+from step_io import read_step_bodies, read_kin
+
+import os, tempfile
 
 class Scene:
     def __init__(self, prefs):
@@ -288,3 +290,70 @@ class Scene:
             self.bodies.append(body)
             self.style_body(body)
 
+    ## Apply a saved project to the loaded model. Returns warnings for the app to show.
+    def apply_project(self, data):
+        warnings = []
+
+        saved_indices = {bd["index"] for bd in data["bodies"]}
+        for body in list(self.bodies):
+            if body.index not in saved_indices:
+                self.remove_body(body)
+
+        for bd in data["bodies"]:
+            if bd.get("massless"):
+                frame = Body(bd["name"])
+                frame.massless = True
+                frame.index = bd["index"]
+                frame.origin = list_to_pnt(bd["origin"])
+                self.bodies.append(frame)
+
+        by_index = {b.index: b for b in self.bodies}
+
+        # Pass 1, create bodies
+        for bd in data["bodies"]:
+            body = by_index.get(bd["index"])
+            if body is None or body.source_name != bd["source_name"]:
+                warnings.append(f"Warning: saved body {bd['index']} ({bd['source_name']}) doesn't match the model")
+                continue
+            body.name = bd["name"]
+            body.density = bd["density"]
+            body.frame_z = list_to_dir(bd["frame_z"])
+            body.frame_x = list_to_dir(bd["frame_x"])
+            j = bd["joint"]
+            if j is not None:
+                axis = gp_Ax1(list_to_pnt(j["point"]), list_to_dir(j["direction"]))
+                body.joint = Joint(j["kind"], axis)
+                body.joint.min, body.joint.max = j["min"], j["max"]
+                body.joint.limited = j.get("limited", True)
+
+        # Pass 2, add parents
+        for bd in data["bodies"]:
+            body = by_index.get(bd["index"])
+            if body is not None and bd["parent"] is not None:
+                body.parent = by_index.get(bd["parent"])
+
+        if data["ground"] is not None:
+            self.ground_body = by_index.get(data["ground"])
+
+        g = data.get("gravity")
+        self.gravity = tuple(g) if g is not None else None
+
+        for body in self.bodies:
+            self.draw_body_frame(body)
+            self.draw_joint_axis(body)
+            self.style_body(body)
+        self.draw_gravity()
+        self.update_positions()
+        return warnings
+
+    ## Open a .kin project: load its STEP model, then apply the saved setup. Returns warnings.
+    def open_project(self, path):
+        data, step_bytes = read_kin(path)
+        fd, tmp_path = tempfile.mkstemp(suffix=".step")     # the STEP reader needs a real file
+        with os.fdopen(fd, "wb") as f:
+            f.write(step_bytes)
+        try:
+            self.load_step(tmp_path)
+        finally:
+            os.remove(tmp_path)
+        return self.apply_project(data)

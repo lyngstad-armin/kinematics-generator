@@ -79,17 +79,7 @@ from model import Body, Joint, dir_to_list, list_to_dir, pnt_to_list, list_to_pn
 from preferences import Preferences, PreferencesDialog, AXIS_COLORS
 from step_io import read_step_bodies, write_kin, read_kin
 
-
 from scene import Scene
-
-def forward(name):
-    #Temp bridge: window.<name> reads and writes window.scene.<name>
-    return property(lambda self: getattr(self.scene, name),
-                    lambda self, value: setattr(self.scene, name, value))
-
-
-
-
 
 ## Custom subclass to interrupt for context menu in the 3d viewer
 class Viewer(qtViewer3d):
@@ -109,18 +99,7 @@ class Viewer(qtViewer3d):
             if moved < 5:
                 self.right_clicked.emit(event.pos())
 
-
 class MainWindow(QMainWindow):
-    display = forward("display")
-    bodies = forward("bodies")
-    ground_body = forward("ground_body")
-    gravity = forward("gravity")
-    gravity_ais = forward("gravity_ais")
-    step_bytes = forward("step_bytes")
-    show_frames = forward("show_frames")
-    show_axes = forward("show_axes")
-    show_gravity = forward("show_gravity")
-
     def __init__(self):
 
         self.prefs = Preferences()
@@ -254,14 +233,14 @@ class MainWindow(QMainWindow):
 
         ## Initial values
         self.pending_child = None
-        self.bodies = []
-        self.ground_body = None
+        self.scene.bodies = []
+        self.scene.ground_body = None
         self.ground_trihedron = None
         self.slider_body = None
         self.pending_orient = None
-        self.step_bytes = None
-        self.gravity = None
-        self.gravity_ais = None
+        self.scene.step_bytes = None
+        self.scene.gravity = None
+        self.scene.gravity_ais = None
         self.dyn = None
         self.matrix_bodies = []
         self.sim = None
@@ -271,9 +250,9 @@ class MainWindow(QMainWindow):
         self.FRAME_MS = self.prefs.get("simulation/frame_ms")
         self.servo = None
         self.pending_link = None
-        self.show_gravity = True
-        self.show_frames = True
-        self.show_axes = True
+        self.scene.show_gravity = True
+        self.scene.show_frames = True
+        self.scene.show_axes = True
         self.spacemouse = SpaceMouseNav(self.current_view, self)
 
     ## Class attributes
@@ -378,8 +357,8 @@ class MainWindow(QMainWindow):
 
     ## Redraw 3d viewer on tab change
     def on_tab_changed(self, index):
-        if index == 0 and self.display is not None:
-            self.display.View.Redraw()
+        if index == 0 and self.scene.display is not None:
+            self.scene.display.View.Redraw()
     
     ## Print to log widget
     def log(self, message):
@@ -387,7 +366,7 @@ class MainWindow(QMainWindow):
 
     ## Context menu in 3D view
     def on_viewer_menu(self, pos):
-        ctx = self.display.Context
+        ctx = self.scene.display.Context
         if not ctx.HasDetected():
             return
         shape = ctx.DetectedShape()
@@ -414,7 +393,7 @@ class MainWindow(QMainWindow):
             make_ground = menu.addAction("Set as body as ground")
             make_ground.triggered.connect(lambda: self.make_ground(body))
 
-            if body is self.ground_body:
+            if body is self.scene.ground_body:
                 gravity_menu = menu.addMenu("Gravity direction")
                 for sign in (1, -1):
                     for axis in (1,2,3):
@@ -467,7 +446,7 @@ class MainWindow(QMainWindow):
 
     ## Apply joint to face and update tree
     def set_joint(self, body, face, kind):
-        if body is self.ground_body:
+        if body is self.scene.ground_body:
             self.log("The ground body can't have a motion link")
             return
         axis = self.axis_from_face(face, kind)
@@ -519,8 +498,8 @@ class MainWindow(QMainWindow):
 
     ## Ground body
     def make_ground(self, body):
-        old_ground = self.ground_body
-        self.ground_body = body
+        old_ground = self.scene.ground_body
+        self.scene.ground_body = body
         body.parent = None
         if body.joint is not None:
             self.log(f"{body.name} has a motion link; removed, since ground can't move")
@@ -538,7 +517,7 @@ class MainWindow(QMainWindow):
         if old_ground is not None and old_ground is not body:
             self.scene.style_body(old_ground)
         self.scene.style_body(body, update = True)
-        self.display.View.Redraw()
+        self.scene.display.View.Redraw()
         
     ## Selecting bodies in the tree
     def on_tree_click(self, item, column):
@@ -556,7 +535,7 @@ class MainWindow(QMainWindow):
 
         if body is None or body.ais is None:
             return
-        ctx = self.display.Context
+        ctx = self.scene.display.Context
         ctx.ClearSelected(False)
         ctx.SetSelected(body.ais,True)
 
@@ -675,7 +654,7 @@ class MainWindow(QMainWindow):
         self.log(f"Select new parent for {body.name}")
 
     def set_parent(self, body, new_parent):
-        if body is self.ground_body:
+        if body is self.scene.ground_body:
             self.log("The ground body can't have a parent")
             return
         p = new_parent
@@ -692,7 +671,7 @@ class MainWindow(QMainWindow):
         self.rebuild_tree()
 
     def parent_text(self, body):
-        if body is self.ground_body:
+        if body is self.scene.ground_body:
             return "Ground"
         if body.parent is None:
             return "Unconnected"
@@ -703,10 +682,10 @@ class MainWindow(QMainWindow):
         expanded = self.expanded_keys()
         self.tree.blockSignals(True)
         self.tree.clear()
-        if self.ground_body is not None:
-            self.add_body_item(self.ground_body)
-        for body in self.bodies:
-            if body.parent is None and body is not self.ground_body:
+        if self.scene.ground_body is not None:
+            self.add_body_item(self.scene.ground_body)
+        for body in self.scene.bodies:
+            if body.parent is None and body is not self.scene.ground_body:
                 self.add_body_item(body)
         for item in self.all_items():
             if self.item_key(item) in expanded:
@@ -735,14 +714,14 @@ class MainWindow(QMainWindow):
                     sub.setData(0, Qt.UserRole, body)
                     sub.setData(0, Qt.UserRole + 1, limit)
         
-        if body is self.ground_body:
+        if body is self.scene.ground_body:
             self.set_bold(item, True)
         for child in self.scene.children_of(body):
             self.add_body_item(child)
 
     def hide_body(self, body):
         body.visible = False
-        ctx = self.display.Context
+        ctx = self.scene.display.Context
         for ais in (body.ais, body.axis_ais, body.frame_ais):
             if ais is not None:
                 ctx.Erase(ais, False)
@@ -750,11 +729,11 @@ class MainWindow(QMainWindow):
 
     def show_body(self, body):
         body.visible = True
-        ctx = self.display.Context
+        ctx = self.scene.display.Context
         if body.ais is not None:
             ctx.Display(body.ais, False)
-        self.scene.set_shown(body.frame_ais, self.show_frames)
-        self.scene.set_shown(body.axis_ais, self.show_axes)
+        self.scene.set_shown(body.frame_ais, self.scene.show_frames)
+        self.scene.set_shown(body.axis_ais, self.scene.show_axes)
         ctx.UpdateCurrentViewer()
 
     def delete_body(self, body):
@@ -779,7 +758,7 @@ class MainWindow(QMainWindow):
     ## Body finder (for face selection)
     def find_body(self,face):
         # Exact match, works for bodies with Identity transformation
-        solids = [b for b in self.bodies if not b.massless]
+        solids = [b for b in self.scene.bodies if not b.massless]
         for body in solids:
             for f in self.faces_of(body):
                 if f.IsSame(face):
@@ -801,10 +780,14 @@ class MainWindow(QMainWindow):
     ## STEP Loading sequence
     def load_step(self,path):
         self.scene.load_step(path)
+        self.after_load()
+
+    ## Window cleanup after new model
+    def after_load(self):
         self.reset_ui()
         self.rebuild_tree()
-        self.display.FitAll()
-        self.display.SetSelectionModeFace()
+        self.scene.display.FitAll()
+        self.scene.display.SetSelectionModeFace()
 
     ## STEP file browser
     def on_open_step(self):
@@ -852,8 +835,6 @@ class MainWindow(QMainWindow):
                 self.tree.scrollToItem(body.item)
                 self.tree.setCurrentItem(body.item)
                 self.select_for_slider(body)
-
-
 
     ## Write propery text in subs of tree
     def property_text(self, body, label):
@@ -941,7 +922,7 @@ class MainWindow(QMainWindow):
 
     ## Reset Pose
     def reset_pose(self):
-        for body in self.bodies:
+        for body in self.scene.bodies:
             if body.joint is not None:
                 body.joint.value = 0.0
         self.scene.update_positions()
@@ -1007,7 +988,7 @@ class MainWindow(QMainWindow):
 
     ## Orient the frame
     def orient_frame(self, body, axis_index, face):
-        if body not in self.bodies:
+        if body not in self.scene.bodies:
             return
         d = self.face_direction(face)
         if d is None:
@@ -1041,7 +1022,7 @@ class MainWindow(QMainWindow):
         if body.joint is not None and self.aligned_axis(body.joint.axis.Direction(), self.scene.body_frame(body)) is None:
             self.log(f"Warning: {body.name}'s motion link is no longer along a frame axis")
 
-        if body is self.ground_body:
+        if body is self.scene.ground_body:
             self.scene.draw_gravity()
         self.rebuild_tree()
 
@@ -1072,7 +1053,7 @@ class MainWindow(QMainWindow):
 
     ## Save project
     def on_save_project(self):
-        if self.step_bytes is None:
+        if self.scene.step_bytes is None:
             self.log("Nothing to save: load a STEP file first")
             return
         path, _ = QFileDialog.getSaveFileName(self, "Save project", "", "Kinematics Project (*.kin)")
@@ -1081,7 +1062,7 @@ class MainWindow(QMainWindow):
         if not path.endswith(".kin"):
             path += ".kin"
 
-        write_kin(path, self.step_bytes, self.scene.project_to_dict())
+        write_kin(path, self.scene.step_bytes, self.scene.project_to_dict())
         self.log(f"Project saved to {path}")
 
     ## Open saved project
@@ -1090,80 +1071,14 @@ class MainWindow(QMainWindow):
         if not path:
             return
         try:
-            data, step_bytes = read_kin(path)
+            warnings = self.scene.open_project(path)
         except Exception as e:
-            self.log(f"Could not open {path} : {e}")
+            self.log(f"Could not open {path}: {e}")
             return
-
-        ## Step reader needs a real file, make temp
-        fd, tmp_path = tempfile.mkstemp(suffix=".step")
-        with os.fdopen(fd, "wb") as f:
-            f.write(step_bytes)
-        try:
-            self.load_step(tmp_path)
-        except Exception as e:
-            self.log(f"Could not load the model in {path} : {e}")
-            return
-        finally:
-            os.remove(tmp_path)
-
-        self.apply_project(data)
+        self.after_load()
+        for warning in warnings:
+            self.log(warning)
         self.log(f"Project opened from {path}")
-
-    ## Apply data to loaded file
-    def apply_project(self, data):
-
-        saved_indices = {bd["index"] for bd in data["bodies"]}
-        for body in list(self.bodies):
-            if body.index not in saved_indices:
-                self.delete_body(body)
-
-
-        for bd in data["bodies"]:
-            if bd.get("massless"):
-                frame = Body(bd["name"])
-                frame.massless = True
-                frame.index = bd["index"]
-                frame.origin = list_to_pnt(bd["origin"])
-                self.bodies.append(frame)
-
-        by_index = {b.index: b for b in self.bodies}
-        
-        # Pass 1, create bodies
-        for bd in data["bodies"]:
-            body = by_index.get(bd["index"])
-            if body is None or body.source_name != bd["source_name"]:
-                self.log(f"Warning: saved body {bd['index']} ({bd['source_name']}) doesn't match the model")
-                continue
-            body.name = bd["name"]
-            body.density = bd["density"]
-            body.frame_z = list_to_dir(bd["frame_z"])
-            body.frame_x = list_to_dir(bd["frame_x"])
-            j = bd["joint"]
-            if j is not None:
-                axis = gp_Ax1(list_to_pnt(j["point"]),list_to_dir(j["direction"]))
-                body.joint = Joint(j["kind"], axis)
-                body.joint.min, body.joint.max = j["min"], j["max"]
-                body.joint.limited = j.get("limited",True)
-        # Pass 2, add parents
-        for bd in data["bodies"]:
-            body = by_index.get(bd["index"])
-            if body is not None and bd["parent"] is not None:
-                body.parent = by_index.get(bd["parent"])
-
-        if data["ground"] is not None:
-            self.ground_body = by_index.get(data["ground"])
-        
-        g = data.get("gravity")
-        self.gravity = tuple(g) if g is not None else None
-
-        for body in self.bodies:
-            self.scene.draw_body_frame(body)
-            self.scene.draw_joint_axis(body)
-            self.scene.style_body(body)
-        self.scene.draw_gravity()
-        self.rebuild_tree()
-        self.scene.update_positions()
 
     ## List a bodies faces
     def faces_of(self, body):
@@ -1175,7 +1090,7 @@ class MainWindow(QMainWindow):
         return faces
 
     def set_gravity(self, axis, sign):
-        self.gravity = (axis, sign)
+        self.scene.gravity = (axis, sign)
         self.scene.draw_gravity()
         name = f"e{axis}" if sign > 0 else f"-e{axis}"
         self.log(f"Gravity set to {name} of ground frame")
@@ -1192,7 +1107,7 @@ class MainWindow(QMainWindow):
             for child in self.scene.children_of(body):
                 order.append(child)
                 visit(child)
-        visit(self.ground_body)
+        visit(self.scene.ground_body)
         return order
 
     ## Frame to dict
@@ -1263,10 +1178,10 @@ class MainWindow(QMainWindow):
             self.log(f"Export stopped: {e}")
             return
 
-        skipped = [b.name for b in self.bodies if b is not self.ground_body and b not in order]
+        skipped = [b.name for b in self.scene.bodies if b is not self.scene.ground_body and b not in order]
         if skipped:
             self.log(f"Not connected to the ground, left out: {', '.join(skipped)}")
-        if self.gravity is None:
+        if self.scene.gravity is None:
             self.log("Warning: no gravity direction set")
 
         path, _ = QFileDialog.getSaveFileName(self, "Export kinematics", "", "Kinematics JSON (*.json)")
@@ -1281,7 +1196,7 @@ class MainWindow(QMainWindow):
 
     ## Pack kinematics to dict
     def kinematics_dict(self):
-        if self.ground_body is None:
+        if self.scene.ground_body is None:
                     self.log("Set a ground body before exporting")
                     return
         order = self.export_order()
@@ -1290,8 +1205,8 @@ class MainWindow(QMainWindow):
         data = {
                     "format" : 1,
                     "units" : {"length": "m", "mass" : "kg", "angle": "rad"},
-                    "gravity": None if self.gravity is None
-                                else {"axis" : self.gravity[0], "sign" : self.gravity[1]},
+                    "gravity": None if self.scene.gravity is None
+                                else {"axis" : self.scene.gravity[0], "sign" : self.scene.gravity[1]},
                     "frames": frames,
                 }
         return data, order
@@ -1428,8 +1343,6 @@ class MainWindow(QMainWindow):
     def on_slider_released(self):
         self.servo = None
 
-
-
     ## Open preferences
     def open_preferences(self):
         dialog = PreferencesDialog(self.prefs, self)
@@ -1439,14 +1352,14 @@ class MainWindow(QMainWindow):
 
     ## Apply preferences
     def apply_preferences(self):
-        for body in self.bodies:
+        for body in self.scene.bodies:
             if body.ais is not None:
                 self.scene.style_body(body)
             self.scene.draw_body_frame(body)
             self.scene.draw_joint_axis(body)
         self.scene.draw_gravity()
         self.scene.update_positions()
-        self.display.Context.UpdateCurrentViewer()
+        self.scene.display.Context.UpdateCurrentViewer()
         self.log("Preferences Applied")
 
     ## Add intermediate/massless frame
@@ -1463,16 +1376,16 @@ class MainWindow(QMainWindow):
         else:
             origin = self.face_centre(face)
 
-        n = sum(1 for b in self.bodies if b.massless) + 1
+        n = sum(1 for b in self.scene.bodies if b.massless) + 1
         frame = Body(f"Frame {n}")
         frame.massless = True
-        frame.index = min([b.index for b in self.bodies if b.massless] + [0]) - 1
+        frame.index = min([b.index for b in self.scene.bodies if b.massless] + [0]) - 1
         frame.origin = origin
         axes = gp_Ax2(origin, d)
         frame.frame_z, frame.frame_x = axes.Direction(), axes.XDirection()
         frame.parent = parent
 
-        self.bodies.append(frame)
+        self.scene.bodies.append(frame)
         self.scene.draw_body_frame(frame)
         self.rebuild_tree()
         self.log(f"Added {frame.name} on {parent.name}")
@@ -1500,7 +1413,7 @@ class MainWindow(QMainWindow):
         views = []
         for text, view in [("Fit","FitAll"),("Iso","View_Iso"),("Front", "View_Front"),("Top","View_Top"),("Right","View_Right")]:
             a = QAction(text, self)
-            a.triggered.connect(lambda checked = False, v = view: getattr(self.display, v)())
+            a.triggered.connect(lambda checked = False, v = view: getattr(self.scene.display, v)())
             views.append(a)
         
 
@@ -1520,14 +1433,14 @@ class MainWindow(QMainWindow):
         return bar
 
     def set_view_flag(self,flag,on):
-        setattr(self,flag,on)
+        setattr(self.scene,flag,on)
         self.scene.refresh_visibility()
 
     ## Spacemouse Current view
     def current_view(self):
-        if self.display is None or self.tabs.currentIndex() != 0 or not self.isActiveWindow():
+        if self.scene.display is None or self.tabs.currentIndex() != 0 or not self.isActiveWindow():
             return None
-        return self.display.View
+        return self.scene.display.View
 
 # Prevent crashed and handle errors in the log window
 def handle_error(exc_type, exc, tb):
@@ -1539,12 +1452,12 @@ if __name__ == "__main__":
     window = MainWindow()
     window.show()
     window.viewer.InitDriver()
-    window.display = window.viewer._display
+    window.scene.display = window.viewer._display
     #problem = window.spacemouse.start()
     #if problem:
     #    window.log(f"SpaceMouse:{problem}")
     sys.excepthook = handle_error
-    window.display.register_select_callback(window.on_face_selected)
+    window.scene.display.register_select_callback(window.on_face_selected)
 
     # Debug load file
     if len(sys.argv) > 1:
