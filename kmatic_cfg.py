@@ -67,6 +67,7 @@ from PyQt5.QtGui import QColor
 
 ## Toolbar imports
 from PyQt5.QtWidgets import QToolBar, QToolButton, QGroupBox, QAction
+#from spacemouse_nav import SpaceMouseNav
 
 ## Frame customization imports
 from OCC.Core.Prs3d import (Prs3d_DatumParts_XAxis, Prs3d_DatumParts_YAxis, Prs3d_DatumParts_ZAxis,
@@ -174,7 +175,7 @@ DEFAULTS = {
     "appearance/body_color": [0.16, 0.22, 0.07],
     "appearance/ground_color": [0.80, 0.80, 0.80],
     "appearance/gravity_color": [0.15, 0.18, 0.25],
-    "appearance/joint_axis_color" : [1,0.2,1],
+    "appearance/joint_axis_color" : [1,1,1],
     "appearance/body_transparency": 0.1,
     "appearance/frame_size": 25.0,
     "appearance/ground_frame_size": 60.0,
@@ -422,6 +423,7 @@ class MainWindow(QMainWindow):
         self.show_gravity = True
         self.show_frames = True
         self.show_axes = True
+        self.spacemouse = SpaceMouseNav(self.current_view, self)
 
     ## Class attributes
     BODY_MATRICES = ["E (relative)", "E (absolute)", "Psi", "Omega"]
@@ -1913,6 +1915,11 @@ class MainWindow(QMainWindow):
         self.set_shown(self.gravity_ais, self.show_gravity)
         self.display.Context.UpdateCurrentViewer()
 
+    ## Spacemouse Current view
+    def current_view(self):
+        if not hasattr(self,"display") or self.tabs.currentIndex() != 0 or not self.isActiveWindow():
+            return None
+        return self.display.View
 
 
 class Body:
@@ -1989,6 +1996,9 @@ if __name__ == "__main__":
     window.show()
     window.viewer.InitDriver()
     window.display = window.viewer._display
+    #problem = window.spacemouse.start()
+    #if problem:
+    #    window.log(f"SpaceMouse:{problem}")
     sys.excepthook = handle_error
     window.display.register_select_callback(window.on_face_selected)
 
