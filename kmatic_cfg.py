@@ -75,181 +75,21 @@ from OCC.Core.Prs3d import (Prs3d_DatumParts_XAxis, Prs3d_DatumParts_YAxis, Prs3
                             Prs3d_DatumParts_Origin, Prs3d_DM_Shaded)
 from OCC.Core.Graphic3d import Graphic3d_MaterialAspect, Graphic3d_NOM_PLASTIC, Graphic3d_ZLayerId_Topmost
 
-
-class PreferencesDialog(QDialog):
-    # (Key, label, minimum, maximum, decimals, step, suffix)
-    APPEARANCE = [
-        ("appearance/body_transparency", "Body transparency", 0.0, 1.0, 2, 0.05, ""),
-        ("appearance/frame_size", "Frame size", 1, 1000, 1, 5, " mm"),
-        ("appearance/ground_frame_size", "Ground frame size", 1, 1000, 1, 5, " mm"),
-        ("appearance/axis_half_length", "Motion link line (half length)", 1, 1000, 1, 5, " mm"),
-        ("appearance/joint_axis_thickness", "Motion link thickness", 1, 10, 1, 1, "px"),
-        ("appearance/gravity_shaft", "Gravity arrow length", 1, 1000, 1, 5, " mm"),
-        ("appearance/gravity_head", "Gravity arrow head", 1, 200, 1, 1, " mm"),
-        ("appearance/gravity_gap", "Gravity to frame gap", 0, 2, 2, 0.1, "")
-    ]
-    SIMULATION = [
-        ("simulation/step_s", "RK4 time step", 0.0001, 0.01, 4, 0.0005, " s"),
-        ("simulation/frame_ms", "Screen update interval", 5, 100, 0, 1, " ms"),
-        ("simulation/damping_tau_s", "Damping time constant", 0.1, 1000, 1, 0.5, " s"),
-        ("simulation/servo_hz", "Slider servo frequency", 0.1, 20, 1, 0.5, " Hz"),
-        ("simulation/servo_zeta", "Slider servo damping ratio", 0.0, 2.0, 2, 0.05, ""),
-        ("simulation/kick_revolute", "Initial kick, revolute", 0.0, 1.0, 4, 0.005, " rad/s"),
-        ("simulation/kick_prismatic", "Initial kick, prismatic", 0.0, 0.1, 4, 0.0005, " m/s"),
-    ]
-    COLORS = [
-        ("appearance/body_color", "Body colour"),
-        ("appearance/ground_color", "Ground colour"),
-        ("appearance/gravity_color", "Gravity arrow colour"),
-        ("appearance/joint_axis_color", "Motion link colour"),
-    ]
-    def __init__(self,prefs,parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("Preferences")
-        self.prefs = prefs
-        self.fields = {}
-        self.color_buttons = {}
-        self.colors = {}
-
-        tabs = QTabWidget()
-        tabs.addTab(self.make_page(self.APPEARANCE, with_color=True), "Appearance")
-        tabs.addTab(self.make_page(self.SIMULATION), "Simulation")
-
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel | QDialogButtonBox.RestoreDefaults)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        buttons.button(QDialogButtonBox.RestoreDefaults).clicked.connect(self.restore_defaults)
-
-        layout = QVBoxLayout(self)
-        layout.addWidget(tabs)
-        layout.addWidget(buttons)
-        self.show_values(self.prefs.get)
-
-    def make_page(self, rows, with_color = False):
-        page = QWidget()
-        form = QFormLayout(page)
-        if with_color:
-            for key, label in self.COLORS:
-                button = QPushButton()
-                button.clicked.connect(lambda checked = False, k=key: self.pick_color(k))
-                self.color_buttons[key] = button
-                form.addRow(label, button)
-        for key, label, lo, hi, decimals, step, suffix in rows:
-            box = QDoubleSpinBox()
-            box.setRange(lo,hi)
-            box.setDecimals(decimals)
-            box.setSingleStep(step)
-            box.setSuffix(suffix)
-            form.addRow(label,box)
-            self.fields[key] = box
-        return page
-
-    def show_values(self,get):
-        for key,box in self.fields.items():
-            box.setValue(get(key))
-        for key, _ in self.COLORS:
-            self.set_color(key, get(key))
-
-    def restore_defaults(self):
-        self.show_values(lambda key: DEFAULTS[key])
-
-    def set_color(self, key, rgb):
-        self.colors[key] = list(rgb)
-        self.color_buttons[key].setStyleSheet(f"background-color: {QColor.fromRgbF(*rgb).name()};")
-
-    def pick_color(self, key):
-        c = QColorDialog.getColor(QColor.fromRgbF(*self.colors[key]), self)
-        if c.isValid():
-            self.set_color(key, [c.redF(),c.greenF(),c.blueF()])
-    
-    def save_values(self):
-        for key, box in self.fields.items():
-            value = box.value()
-            if isinstance(DEFAULTS[key],int):
-                value = int(round(value))
-            self.prefs.set(key,value)
-        for key, rgb in self.colors.items():
-            self.prefs.set(key, rgb)
-
-DEFAULTS = {
-    "appearance/body_color": [0.16, 0.22, 0.07],
-    "appearance/ground_color": [0.80, 0.80, 0.80],
-    "appearance/gravity_color": [0.15, 0.18, 0.25],
-    "appearance/joint_axis_color" : [1,1,1],
-    "appearance/body_transparency": 0.1,
-    "appearance/frame_size": 25.0,
-    "appearance/ground_frame_size": 60.0,
-    "appearance/axis_half_length": 30.0,
-    "appearance/joint_axis_thickness" : 1,
-    "appearance/gravity_shaft": 30.0,
-    "appearance/gravity_head": 7.0,
-    "appearance/gravity_gap":0.2,
-    "simulation/step_s": 0.001,
-    "simulation/frame_ms": 16,
-    "simulation/damping_tau_s": 5.0,
-    "simulation/servo_hz": 2.0,
-    "simulation/servo_zeta": 0.7,
-    "simulation/kick_revolute": 0.01,
-    "simulation/kick_prismatic": 0.001,
-}
-
-AXIS_COLORS = {1: (0.85, 0.15, 0.15), 2: (0.15, 0.70, 0.20), 3: (0.15, 0.35, 0.90)}
-
-class Preferences:
-    """
-    Settings that survive restarting the app
-    """
-    def __init__(self):
-        self.store = QSettings(QSettings.IniFormat, QSettings.UserScope,
-                               "lyngstad-armin","kinematic-configurer")
-
-    def get(self, key):
-        default = DEFAULTS[key]
-        value = self.store.value(key)
-        if value is None:
-            return default
-        if isinstance(default, list):
-            return [float(v) for v in str(value).split(",")]
-        return type(default)(value)
-
-    def set(self, key, value):
-        if isinstance(value, (list, tuple)):
-            value = ",".join(str(v) for v in value)
-        self.store.setValue(key, value)
-
-    def reset(self):
-        self.store.clear()
+from model import Body, Joint, dir_to_list, list_to_dir, pnt_to_list, list_to_pnt, dot
+from preferences import Preferences, PreferencesDialog, AXIS_COLORS
+from step_io import read_step_bodies
 
 
-## Read Step Body
-def read_step_bodies(path):
-    doc = TDocStd_Document("step-doc")
-    shape_tool = XCAFDoc_DocumentTool.ShapeTool(doc.Main())
-    reader = STEPCAFControl_Reader()
-    reader.SetNameMode(True)
-    if reader.ReadFile(path) != IFSelect_RetDone:
-        raise RuntimeError(f"Could not read {path}")
-    reader.Transfer(doc)
+from scene import Scene
 
-    bodies = []
-    roots = TDF_LabelSequence()
-    shape_tool.GetFreeShapes(roots)
-    root = roots.Value(1)
+def forward(name):
+    #Temp bridge: window.<name> reads and writes window.scene.<name>
+    return property(lambda self: getattr(self.scene, name),
+                    lambda self, value: setattr(self.scene, name, value))
 
-    if not shape_tool.IsAssembly(root):
-        return [(root.GetLabelName(), shape_tool.GetShape(root))]
 
-    components = TDF_LabelSequence()
-    shape_tool.GetComponents(root, components)
-    for i in range(1, components.Length() + 1):
-        comp = components.Value(i)
-        name = comp.GetLabelName()
-        if not name:
-            ref = TDF_Label()
-            shape_tool.GetReferredShape(comp, ref)
-            name = ref.GetLabelName()
-        bodies.append((name, shape_tool.GetShape(comp)))
-    return bodies
+
+
 
 ## Custom subclass to interrupt for context menu in the 3d viewer
 class Viewer(qtViewer3d):
@@ -271,9 +111,20 @@ class Viewer(qtViewer3d):
 
 
 class MainWindow(QMainWindow):
+    display = forward("display")
+    bodies = forward("bodies")
+    ground_body = forward("ground_body")
+    gravity = forward("gravity")
+    gravity_ais = forward("gravity_ais")
+    step_bytes = forward("step_bytes")
+    show_frames = forward("show_frames")
+    show_axes = forward("show_axes")
+    show_gravity = forward("show_gravity")
+
     def __init__(self):
 
         self.prefs = Preferences()
+        self.scene = Scene(self.prefs)
 
         ## Main Window
         super().__init__()
@@ -527,7 +378,7 @@ class MainWindow(QMainWindow):
 
     ## Redraw 3d viewer on tab change
     def on_tab_changed(self, index):
-        if index == 0 and hasattr(self,"display"):
+        if index == 0 and self.display is not None:
             self.display.View.Redraw()
     
     ## Print to log widget
@@ -626,7 +477,7 @@ class MainWindow(QMainWindow):
             else:
                 self.log("A prismatic link needs a cylindrical or flat face")
             return
-        if self.aligned_axis(axis.Direction(), self.body_frame(body)) is None:
+        if self.aligned_axis(axis.Direction(), self.scene.body_frame(body)) is None:
                     self.log("Only motion links along the body frame's e1, e2 or e3 are supported for now")
                     return
         
@@ -687,7 +538,7 @@ class MainWindow(QMainWindow):
     ## Name directions
     def direction_text(self, body):
         d = body.joint.axis.Direction()
-        aligned = self.aligned_axis(d, self.body_frame(body))
+        aligned = self.aligned_axis(d, self.scene.body_frame(body))
         if aligned is None:
             return f"({d.X():.2f}, {d.Y():.2f}, {d.Z():.2f})"
         i, sign = aligned
@@ -701,7 +552,7 @@ class MainWindow(QMainWindow):
         if body.joint is not None:
             self.log(f"{body.name} has a motion link; removed, since ground can't move")
         body.joint = None
-        self.update_positions()
+        self.scene.update_positions()
         if self.slider_body is body:
             self.select_for_slider(body)
         self.draw_joint_axis(body)
@@ -866,9 +717,6 @@ class MainWindow(QMainWindow):
         body.parent = None
         self.rebuild_tree()
 
-    def children_of(self, body):
-        return [b for b in self.bodies if b.parent is body]
-
     def parent_text(self, body):
         if body is self.ground_body:
             return "Ground"
@@ -915,11 +763,11 @@ class MainWindow(QMainWindow):
         
         if body is self.ground_body:
             self.set_bold(item, True)
-        for child in self.children_of(body):
+        for child in self.scene.children_of(body):
             self.add_body_item(child)
 
     def hide_body(self, body):
-        body.visible = True
+        body.visible = False
         ctx = self.display.Context
         for ais in (body.ais, body.axis_ais, body.frame_ais):
             if ais is not None:
@@ -939,7 +787,7 @@ class MainWindow(QMainWindow):
         ctx = self.display.Context
         ctx.ClearSelected(False)
 
-        for child in self.children_of(body):
+        for child in self.scene.children_of(body):
             child.parent = None
         if body.ais is not None:
             self.display.Context.Remove(body.ais, True)
@@ -1008,7 +856,7 @@ class MainWindow(QMainWindow):
             body.index = i
             body.source_name = name
             body.shape = shape
-            self.compute_properties(body)
+            self.scene.compute_properties(body)
             self.draw_body_frame(body)
             body.ais = self.display.DisplayShape(shape, update = False)[0]
             self.bodies.append(body)
@@ -1064,13 +912,7 @@ class MainWindow(QMainWindow):
                 self.tree.setCurrentItem(body.item)
                 self.select_for_slider(body)
 
-    ## Compute Body Properties
-    def compute_properties(self, body):
-        props = GProp_GProps()
-        brepgprop.VolumeProperties(body.shape,props)
-        body.volume = props.Mass()
-        body.cog = props.CentreOfMass()
-        body.inertia = props.MatrixOfInertia()
+
 
     ## Write propery text in subs of tree
     def property_text(self, body, label):
@@ -1121,7 +963,7 @@ class MainWindow(QMainWindow):
             else:
                 j.max = value
             j.value = max(j.min, min(j.value, j.max))
-            self.update_positions()
+            self.scene.update_positions()
             if self.slider_body is body:
                 self.select_for_slider(body)
             self.rebuild_tree()
@@ -1154,46 +996,18 @@ class MainWindow(QMainWindow):
         if self.slider_body is None or self.slider_body.joint is None:
             return
         self.slider_body.joint.value = value
-        self.update_positions()
+        self.scene.update_positions()
 
-    ## Joint to transformation
-    def joint_trsf(self, joint):
-        t = gp_Trsf()
-        if joint is None:
-            return t
-        if joint.kind == "revolute":
-            t.SetRotation(joint.axis, math.radians(joint.value))
-        elif joint.kind == "prismatic":
-            t.SetTranslation(gp_Vec(joint.axis.Direction()).Multiplied(joint.value))
-        return t
 
-    ## Update body positions
-    def update_positions(self):
-        for body in self.bodies:
-            if body.parent is None:
-                self.place_body(body, gp_Trsf())
-        self.display.Context.UpdateCurrentViewer()
 
-    ## Transform / place bodies
-    def place_body(self, body, parent_world):
-        world = parent_world.Multiplied(self.joint_trsf(body.joint))
-        body.world_trsf = world
-        ctx = self.display.Context
-        if body.ais is not None:
-            ctx.SetLocation(body.ais, TopLoc_Location(world))
-        if body.axis_ais is not None:
-            ctx.SetLocation(body.axis_ais, TopLoc_Location(parent_world))
-        for child in self.children_of(body):
-            self.place_body(child, world)
-        if body.frame_ais is not None:
-            ctx.SetLocation(body.frame_ais, TopLoc_Location(world))
+    
 
     ## Reset Pose
     def reset_pose(self):
         for body in self.bodies:
             if body.joint is not None:
                 body.joint.value = 0.0
-        self.update_positions()
+        self.scene.update_positions()
         if self.slider_body is not None:
             self.select_for_slider(self.slider_body)
 
@@ -1203,7 +1017,7 @@ class MainWindow(QMainWindow):
             return
         body.joint = None
         self.draw_joint_axis(body)
-        self.update_positions()
+        self.scene.update_positions()
         if self.slider_body is body:
             self.select_for_slider(body)
         self.rebuild_tree()
@@ -1225,7 +1039,7 @@ class MainWindow(QMainWindow):
         body.joint.min, body.joint.max = -body.joint.max, -body.joint.min
         body.joint.value = - body.joint.value
         self.draw_joint_axis(body)
-        self.update_positions()
+        self.scene.update_positions()
         if self.slider_body is body:
             self.select_for_slider(body)
         self.rebuild_tree()
@@ -1248,18 +1062,13 @@ class MainWindow(QMainWindow):
         t.SetDatumPartColor(Prs3d_DatumParts_Origin, Quantity_Color(0.8, 0.8, 0.8, Quantity_TOC_RGB))
         return t
 
-    ## Build body frame
-    def body_frame(self, body):
-        origin = body.origin if body.massless else body.cog
-        return gp_Ax2(origin, body.frame_z, body.frame_x)
-
     ## Draw body frames
     def draw_body_frame(self, body):
         ctx = self.display.Context
         if body.frame_ais is not None:
             ctx.Remove(body.frame_ais, False)
         size = self.prefs.get("appearance/ground_frame_size") if body is self.ground_body else self.prefs.get("appearance/frame_size")
-        body.frame_ais = self.make_trihedron(self.body_frame(body), size)
+        body.frame_ais = self.make_trihedron(self.scene.body_frame(body), size)
         ctx.Display(body.frame_ais, False)
         ctx.SetZLayer(body.frame_ais, Graphic3d_ZLayerId_Topmost)
         ctx.Deactivate(body.frame_ais)
@@ -1303,7 +1112,7 @@ class MainWindow(QMainWindow):
             self.log("Pick a flat or cylindrical face to orient the frame")
             return
 
-        frame = self.body_frame(body)
+        frame = self.scene.body_frame(body)
         axes = {1: frame.XDirection(), 2: frame.YDirection(), 3: frame.Direction()}
 
         ## Closest Axis
@@ -1327,7 +1136,7 @@ class MainWindow(QMainWindow):
         self.draw_body_frame(body)
         self.log(f"{body.name}: frame axis {axis_index} oriented along face")
 
-        if body.joint is not None and self.aligned_axis(body.joint.axis.Direction(), self.body_frame(body)) is None:
+        if body.joint is not None and self.aligned_axis(body.joint.axis.Direction(), self.scene.body_frame(body)) is None:
             self.log(f"Warning: {body.name}'s motion link is no longer along a frame axis")
 
         if body is self.ground_body:
@@ -1495,7 +1304,7 @@ class MainWindow(QMainWindow):
             self.style_body(body)
         self.draw_gravity()
         self.rebuild_tree()
-        self.update_positions()
+        self.scene.update_positions()
 
     ## List a bodies faces
     def faces_of(self, body):
@@ -1517,7 +1326,7 @@ class MainWindow(QMainWindow):
             ctx.UpdateCurrentViewer()
             return
 
-        frame = self.body_frame(self.ground_body)
+        frame = self.scene.body_frame(self.ground_body)
         axis,sign = self.gravity
         d = {1: frame.XDirection(), 2: frame.YDirection(), 3: frame.Direction()}[axis]
         if sign < 0:
@@ -1546,14 +1355,14 @@ class MainWindow(QMainWindow):
 
     ## Packing frame axes and origin
     def frame_axes(self, body):
-        f = self.body_frame(body)
+        f = self.scene.body_frame(body)
         return [f.XDirection(), f.YDirection(), f.Direction()], f.Location()
 
     ## Export order of frames
     def export_order(self):
         order = []
         def visit(body):
-            for child in self.children_of(body):
+            for child in self.scene.children_of(body):
                 order.append(child)
                 visit(child)
         visit(self.ground_body)
@@ -1584,7 +1393,7 @@ class MainWindow(QMainWindow):
         joint = None
         if body.joint is not None:
             jt = body.joint
-            aligned = self.aligned_axis(jt.axis.Direction(), self.body_frame(body))
+            aligned = self.aligned_axis(jt.axis.Direction(), self.scene.body_frame(body))
             if aligned is None:
                 raise ValueError(f"{body.name}: motion link is not along a frame axis")
             axis, sign = aligned
@@ -1764,7 +1573,7 @@ class MainWindow(QMainWindow):
                 j.value = deg if j.limited else (deg + 180) % 360 -180
             else:
                 j.value = q[i] * 1e3
-        self.update_positions()
+        self.scene.update_positions()
         if self.slider_body is not None and not self.joint_slider.isSliderDown():
             self.select_for_slider(self.slider_body)
 
@@ -1818,7 +1627,7 @@ class MainWindow(QMainWindow):
             self.draw_body_frame(body)
             self.draw_joint_axis(body)
         self.draw_gravity()
-        self.update_positions()
+        self.scene.update_positions()
         self.display.Context.UpdateCurrentViewer()
         self.log("Preferences Applied")
 
@@ -1917,78 +1726,14 @@ class MainWindow(QMainWindow):
 
     ## Spacemouse Current view
     def current_view(self):
-        if not hasattr(self,"display") or self.tabs.currentIndex() != 0 or not self.isActiveWindow():
+        if self.display is None or self.tabs.currentIndex() != 0 or not self.isActiveWindow():
             return None
         return self.display.View
-
-
-class Body:
-    def __init__(self,name):
-        self.name = name
-        self.shape = None
-        self.ais = None
-        self.item = None
-        self.parent = None
-        self.axis_ais = None
-        self.visible = True
-
-        # Properties
-        self.volume = None
-        self.cog = None
-        self.inertia = None
-        self.density = 1.28  # Default PLA g/cm^3
-        self.joint = None
-
-        # Frame
-        self.frame_z = gp_Dir(0,0,1)
-        self.frame_x = gp_Dir(1,0,0)
-        self.frame_ais = None
-        self.massless = False
-        self.origin = None
-
-        # Save state
-        self.index = None
-        self.source_name = None
-
-        # Transform
-        self.world_trsf = gp_Trsf()
-
-class Joint:
-    def __init__(self, kind, axis):
-        self.kind = kind
-        self.axis = axis
-        self.value = 0.0
-        self.limited = True
-
-        if kind == "revolute":
-            self.min, self.max = -180.0, 180.0
-        else:
-            self.min, self.max = -100.0, 100.0
 
 # Prevent crashed and handle errors in the log window
 def handle_error(exc_type, exc, tb):
     traceback.print_exception(exc_type, exc, tb)
     window.log(f"Error: {exc}")
-
-# Pack direction vectors
-def dir_to_list(d):
-    return [d.X(), d.Y(), d.Z()]
-
-# Pack points
-def pnt_to_list(p):
-    return [p.X(), p.Y(), p.Z()]
-
-# Unpack direction vectors
-def list_to_dir(values):
-    return (gp_Dir(*values))
-
-# Unpack points
-def list_to_pnt(values):
-    return (gp_Pnt(*values))
-
-# Dot products of any two OCCT directions/vectors
-def dot(a,b):
-    return a.X() * b.X() + a.Y() * b.Y() + a.Z() * b.Z()
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)

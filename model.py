@@ -1,0 +1,64 @@
+from OCC.Core.gp import gp_Pnt, gp_Dir, gp_Trsf
+
+# Pack direction vectors
+def dir_to_list(d):
+    return [d.X(), d.Y(), d.Z()]
+
+# Pack points
+def pnt_to_list(p):
+    return [p.X(), p.Y(), p.Z()]
+
+# Unpack direction vectors
+def list_to_dir(values):
+    return (gp_Dir(*values))
+
+# Unpack points
+def list_to_pnt(values):
+    return (gp_Pnt(*values))
+
+# Dot products of any two OCCT directions/vectors
+def dot(a,b):
+    return a.X() * b.X() + a.Y() * b.Y() + a.Z() * b.Z()
+
+class Body:
+    def __init__(self,name):
+        self.name = name
+        self.shape = None
+        self.ais = None
+        self.item = None
+        self.parent = None
+        self.axis_ais = None
+        self.visible = True
+
+        # Properties
+        self.volume = None
+        self.cog = None
+        self.inertia = None
+        self.density = 1.28  # Default PLA g/cm^3
+        self.joint = None
+
+        # Frame
+        self.frame_z = gp_Dir(0,0,1)
+        self.frame_x = gp_Dir(1,0,0)
+        self.frame_ais = None
+        self.massless = False
+        self.origin = None
+
+        # Save state
+        self.index = None
+        self.source_name = None
+
+        # Transform
+        self.world_trsf = gp_Trsf()
+
+class Joint:
+    def __init__(self, kind, axis):
+        self.kind = kind
+        self.axis = axis
+        self.value = 0.0
+        self.limited = True
+
+        if kind == "revolute":
+            self.min, self.max = -180.0, 180.0
+        else:
+            self.min, self.max = -100.0, 100.0
