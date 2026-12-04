@@ -3,7 +3,7 @@ from OCC.Display.backend import load_backend
 load_backend("pyqt5")
 from OCC.Display.qtDisplay import qtViewer3d
 import sys
-import tempfile, sympy, os, zipfile, json, traceback, math
+import sympy, os, json, traceback, math
 import numpy as np
 
 ## OpenGL
@@ -12,16 +12,8 @@ from PyQt5.QtCore import Qt, QCoreApplication, QUrl, pyqtSignal, QTimer
 QCoreApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
 # QT Imports
 from PyQt5.QtWidgets import QApplication, QMainWindow, QListWidgetItem
-from PyQt5.QtWidgets import QLabel, QDockWidget, QTreeWidget, QTreeWidgetItem, QWidget, QVBoxLayout, QPushButton, QHBoxLayout, QListWidget
+from PyQt5.QtWidgets import QDockWidget, QTreeWidget, QTreeWidgetItem, QWidget, QVBoxLayout, QPushButton, QHBoxLayout, QListWidget
 from PyQt5.QtWidgets import QHeaderView, QInputDialog, QFileDialog, QMenu, QPlainTextEdit, QSlider, QTreeWidgetItemIterator, QTabWidget
-
-
-## Step Reader Import
-from OCC.Core.STEPCAFControl import STEPCAFControl_Reader
-from OCC.Core.TDocStd import TDocStd_Document
-from OCC.Core.XCAFDoc import XCAFDoc_DocumentTool
-from OCC.Core.TDF import TDF_LabelSequence, TDF_Label
-from OCC.Core.IFSelect import IFSelect_RetDone
 
 ## Face handling on selection Imports
 from OCC.Core.TopoDS import topods
@@ -29,16 +21,9 @@ from OCC.Core.BRepAdaptor import BRepAdaptor_Surface
 from OCC.Core.GeomAbs import GeomAbs_Plane, GeomAbs_Cylinder
 from OCC.Core.TopExp import TopExp_Explorer
 from OCC.Core.TopAbs import TopAbs_FACE, TopAbs_REVERSED
-from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
 
 ## Coordinate trihedron, gravity arrow Imports
-from OCC.Core.AIS import AIS_Trihedron
-from OCC.Core.Geom import Geom_Axis2Placement
-from OCC.Core.gp import gp_Ax2, gp_Pnt, gp_Dir, gp_Ax1, gp_Vec
-from OCC.Core.Prs3d import Prs3d_DatumParts_XAxis, Prs3d_DatumParts_YAxis, Prs3d_DatumParts_ZAxis
-from OCC.Core.TCollection import TCollection_ExtendedString
-from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakeCone
-from OCC.Core.BRepAlgoAPI import BRepAlgoAPI_Fuse
+from OCC.Core.gp import gp_Ax2, gp_Ax1, gp_Vec
 
 ## Volume, Mass and Inertia Imports
 from OCC.Core.GProp import GProp_GProps
@@ -49,10 +34,6 @@ from datetime import datetime
 
 ## Preview motion imports
 import math
-from OCC.Core.gp import gp_Trsf
-from OCC.Core.TopLoc import TopLoc_Location
-from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_RGB
-from OCC.Core.Graphic3d import Graphic3d_MaterialAspect, Graphic3d_NOM_PLASTIC
 
 ## Import MFM Library
 sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)), "MFM"))
@@ -61,23 +42,15 @@ from MFM.dynamics import Dynamics
 from MFM.simulate import Simulator
 
 ## Settings
-from PyQt5.QtCore import QSettings
-from PyQt5.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QDoubleSpinBox, QColorDialog
-from PyQt5.QtGui import QColor
+from PyQt5.QtWidgets import QDialog
 
 ## Toolbar imports
 from PyQt5.QtWidgets import QToolBar, QToolButton, QGroupBox, QAction
 from spacemouse_nav import SpaceMouseNav
 
-## Frame customization imports
-from OCC.Core.Prs3d import (Prs3d_DatumParts_XAxis, Prs3d_DatumParts_YAxis, Prs3d_DatumParts_ZAxis,
-                            Prs3d_DatumParts_XArrow, Prs3d_DatumParts_YArrow, Prs3d_DatumParts_ZArrow,
-                            Prs3d_DatumParts_Origin, Prs3d_DM_Shaded)
-from OCC.Core.Graphic3d import Graphic3d_MaterialAspect, Graphic3d_NOM_PLASTIC, Graphic3d_ZLayerId_Topmost
-
-from model import Body, Joint, dir_to_list, list_to_dir, pnt_to_list, list_to_pnt, dot
-from preferences import Preferences, PreferencesDialog, AXIS_COLORS
-from step_io import read_step_bodies, write_kin, read_kin
+from model import Body, Joint, dot
+from preferences import Preferences, PreferencesDialog
+from step_io import write_kin
 
 from scene import Scene
 
