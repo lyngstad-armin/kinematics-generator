@@ -65,6 +65,13 @@ from PyQt5.QtCore import QSettings
 from PyQt5.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QDoubleSpinBox, QColorDialog
 from PyQt5.QtGui import QColor
 
+## Frame customization imports
+from OCC.Core.Prs3d import (Prs3d_DatumParts_XAxis, Prs3d_DatumParts_YAxis, Prs3d_DatumParts_ZAxis,
+                            Prs3d_DatumParts_XArrow, Prs3d_DatumParts_YArrow, Prs3d_DatumParts_ZArrow,
+                            Prs3d_DatumParts_Origin, Prs3d_DM_Shaded)
+from OCC.Core.Graphic3d import Graphic3d_MaterialAspect, Graphic3d_NOM_PLASTIC, Graphic3d_ZLayerId_Topmost
+
+
 class PreferencesDialog(QDialog):
     # (Key, label, minimum, maximum, decimals, step, suffix)
     APPEARANCE = [
@@ -72,8 +79,10 @@ class PreferencesDialog(QDialog):
         ("appearance/frame_size", "Frame size", 1, 1000, 1, 5, " mm"),
         ("appearance/ground_frame_size", "Ground frame size", 1, 1000, 1, 5, " mm"),
         ("appearance/axis_half_length", "Motion link line (half length)", 1, 1000, 1, 5, " mm"),
+        ("appearance/joint_axis_thickness", "Motion link thickness", 1, 10, 1, 1, "px"),
         ("appearance/gravity_shaft", "Gravity arrow length", 1, 1000, 1, 5, " mm"),
         ("appearance/gravity_head", "Gravity arrow head", 1, 200, 1, 1, " mm"),
+        ("appearance/gravity_gap", "Gravity to frame gap", 0, 2, 2, 0.1, "")
     ]
     SIMULATION = [
         ("simulation/step_s", "RK4 time step", 0.0001, 0.01, 4, 0.0005, " s"),
@@ -88,6 +97,7 @@ class PreferencesDialog(QDialog):
         ("appearance/body_color", "Body colour"),
         ("appearance/ground_color", "Ground colour"),
         ("appearance/gravity_color", "Gravity arrow colour"),
+        ("appearance/joint_axis_color", "Motion link colour"),
     ]
     def __init__(self,prefs,parent=None):
         super().__init__(parent)
@@ -161,12 +171,15 @@ DEFAULTS = {
     "appearance/body_color": [0.16, 0.22, 0.07],
     "appearance/ground_color": [0.80, 0.80, 0.80],
     "appearance/gravity_color": [0.15, 0.18, 0.25],
+    "appearance/joint_axis_color" : [1,0.2,1],
     "appearance/body_transparency": 0.1,
     "appearance/frame_size": 25.0,
     "appearance/ground_frame_size": 60.0,
     "appearance/axis_half_length": 30.0,
+    "appearance/joint_axis_thickness" : 1,
     "appearance/gravity_shaft": 30.0,
     "appearance/gravity_head": 7.0,
+    "appearance/gravity_gap":0.2,
     "simulation/step_s": 0.001,
     "simulation/frame_ms": 16,
     "simulation/damping_tau_s": 5.0,
@@ -175,6 +188,8 @@ DEFAULTS = {
     "simulation/kick_revolute": 0.01,
     "simulation/kick_prismatic": 0.001,
 }
+
+AXIS_COLORS = {1: (0.85, 0.15, 0.15), 2: (0.15, 0.70, 0.20), 3: (0.15, 0.35, 0.90)}
 
 class Preferences:
     """
@@ -641,8 +656,12 @@ class MainWindow(QMainWindow):
             start, end = p, p.Translated(v)
 
         edge = BRepBuilderAPI_MakeEdge(start, end).Edge()
-        body.axis_ais = self.display.DisplayShape(edge, color = "GREEN", update = True)[0]
+        body.axis_ais = self.display.DisplayShape(edge, update = False)[0]
+        r, g, b = self.prefs.get("appearance/joint_axis_color")
+        ctx.SetColor(body.axis_ais, Quantity_Color(r,g,b, Quantity_TOC_RGB), False)
+        ctx.SetWidth(body.axis_ais, self.prefs.get("appearance/joint_axis_thickness"), False)
         ctx.Deactivate(body.axis_ais)
+        ctx.UpdateCurrentViewer()
 
     ## Name directions
     def direction_text(self, body):
@@ -1160,12 +1179,20 @@ class MainWindow(QMainWindow):
 
     ## Make trihedron for bodyframes
     def make_trihedron(self, frame, size):
-        trihedron = AIS_Trihedron(Geom_Axis2Placement(frame))
-        trihedron.SetSize(size)
-        trihedron.SetLabel(Prs3d_DatumParts_XAxis, TCollection_ExtendedString("1"))
-        trihedron.SetLabel(Prs3d_DatumParts_YAxis, TCollection_ExtendedString("2"))
-        trihedron.SetLabel(Prs3d_DatumParts_ZAxis, TCollection_ExtendedString("3"))
-        return trihedron
+        t = AIS_Trihedron(Geom_Axis2Placement(frame))
+        t.SetSize(size)
+        t.SetDatumDisplayMode(Prs3d_DM_Shaded)               # solid arrows instead of lines
+        parts = [(1, Prs3d_DatumParts_XAxis, Prs3d_DatumParts_XArrow),
+                 (2, Prs3d_DatumParts_YAxis, Prs3d_DatumParts_YArrow),
+                 (3, Prs3d_DatumParts_ZAxis, Prs3d_DatumParts_ZArrow)]
+        for number, axis_part, arrow_part in parts:
+            r, g, b = AXIS_COLORS[number]
+            colour = Quantity_Color(r, g, b, Quantity_TOC_RGB)
+            t.SetDatumPartColor(axis_part, colour)           # the shaft...
+            t.SetDatumPartColor(arrow_part, colour)          # ...and its arrowhead
+            t.SetLabel(axis_part, TCollection_ExtendedString(str(number)))
+        t.SetDatumPartColor(Prs3d_DatumParts_Origin, Quantity_Color(0.8, 0.8, 0.8, Quantity_TOC_RGB))
+        return t
 
     ## Build body frame
     def body_frame(self, body):
@@ -1179,6 +1206,7 @@ class MainWindow(QMainWindow):
         size = self.prefs.get("appearance/ground_frame_size") if body is self.ground_body else self.prefs.get("appearance/frame_size")
         body.frame_ais = self.make_trihedron(self.body_frame(body), size)
         ctx.Display(body.frame_ais, False)
+        ctx.SetZLayer(body.frame_ais, Graphic3d_ZLayerId_Topmost)
         ctx.Deactivate(body.frame_ais)
         self.display.Context.UpdateCurrentViewer()
 
@@ -1427,8 +1455,8 @@ class MainWindow(QMainWindow):
         if sign < 0:
             d = d.Reversed()
 
-        tip = frame.Location()
-        start = tip.Translated(gp_Vec(d).Multiplied(-(shaft_length+head_length)))
+        gap = self.prefs.get("appearance/gravity_gap") * self.prefs.get("appearance/ground_frame_size")
+        start = frame.Location().Translated(gp_Vec(d).Multiplied(gap))
         head_base = start.Translated(gp_Vec(d).Multiplied(shaft_length))
         shaft = BRepPrimAPI_MakeCylinder(gp_Ax2(start,d), 1.5, shaft_length).Shape()
         head = BRepPrimAPI_MakeCone(gp_Ax2(head_base, d), 4, 0, head_length).Shape()
@@ -1437,6 +1465,7 @@ class MainWindow(QMainWindow):
         r, g, b = self.prefs.get("appearance/gravity_color")
         self.gravity_ais = self.display.DisplayShape(arrow, update=False)[0]
         ctx.SetColor(self.gravity_ais, Quantity_Color(r,g,b, Quantity_TOC_RGB), False)
+        ctx.SetZLayer(self.gravity_ais, Graphic3d_ZLayerId_Topmost)
         ctx.Deactivate(self.gravity_ais)
         ctx.UpdateCurrentViewer()
 
