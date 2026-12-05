@@ -357,3 +357,18 @@ class Scene:
         finally:
             os.remove(tmp_path)
         return self.apply_project(data)
+
+    ## Redraw all
+    def redraw_all(self):
+        for body in self.bodies:
+            if body.ais is None:
+                self.style_body(body)
+            self.draw_body_frame(body)
+            self.draw_joint_axis(body)
+        self.draw_gravity()
+        self.update_positions()
+        self.display.Context.UpdateCurrentViewer()
+
+    def set_view_flag(self,flag,on):
+        setattr(self,flag,on)
+        self.refresh_visibility()

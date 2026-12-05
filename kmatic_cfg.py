@@ -32,9 +32,6 @@ from OCC.Core.BRepGProp import brepgprop
 ## Imports for log window
 from datetime import datetime
 
-## Preview motion imports
-import math
-
 ## Import MFM Library
 sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)), "MFM"))
 from MFM.loader import chain_from_dict
@@ -51,6 +48,7 @@ from spacemouse_nav import SpaceMouseNav
 from model import Body, Joint, dot
 from preferences import Preferences, PreferencesDialog
 from step_io import write_kin
+from widgets import make_view_toolbar
 
 from scene import Scene
 
@@ -122,7 +120,7 @@ class MainWindow(QMainWindow):
         view_layout = QVBoxLayout(view_page)
         view_layout.setContentsMargins(0,0,0,0)
         view_layout.setSpacing(0)
-        view_layout.addWidget(self.make_view_toolbar())
+        view_layout.addWidget(make_view_toolbar(self.scene, self))
         view_layout.addWidget(self.viewer)
         self.tabs.addTab(view_page, "Kinematic Tree")
         self.tabs.addTab(self.matrix_page, "Matrices")
@@ -1323,17 +1321,9 @@ class MainWindow(QMainWindow):
             dialog.save_values()
             self.apply_preferences()
 
-    ## Apply preferences
     def apply_preferences(self):
-        for body in self.scene.bodies:
-            if body.ais is not None:
-                self.scene.style_body(body)
-            self.scene.draw_body_frame(body)
-            self.scene.draw_joint_axis(body)
-        self.scene.draw_gravity()
-        self.scene.update_positions()
-        self.scene.display.Context.UpdateCurrentViewer()
-        self.log("Preferences Applied")
+        self.scene.redraw_all()
+        self.log("Preferences applied")
 
     ## Add intermediate/massless frame
     def add_massless_frame(self,parent,face):
@@ -1369,45 +1359,6 @@ class MainWindow(QMainWindow):
         self.pending_orient = None
         self.pending_link = (body, kind)
         self.log(f"Click a face to define the {kind} link of {body.name}")
-
-    def make_group(self, title, actions):
-        box = QGroupBox(title)
-        row = QHBoxLayout(box)
-        row.setContentsMargins(4,2,4,2)
-        for action in actions:
-            button = QToolButton()
-            button.setDefaultAction(action)
-            row.addWidget(button)
-        return box
-    
-    ## Make view toolbar
-    def make_view_toolbar(self):
-
-        views = []
-        for text, view in [("Fit","FitAll"),("Iso","View_Iso"),("Front", "View_Front"),("Top","View_Top"),("Right","View_Right")]:
-            a = QAction(text, self)
-            a.triggered.connect(lambda checked = False, v = view: getattr(self.scene.display, v)())
-            views.append(a)
-        
-
-        # Visibility
-        visibility = []
-        for text, flag in [("Frames","show_frames"),("Motion Links","show_axes"),("Gravity","show_gravity")]:
-            a = QAction(text, self)
-            a.setCheckable(True)
-            a.setChecked(True)
-            a.toggled.connect(lambda on, f=flag: self.set_view_flag(f, on))
-            visibility.append(a)
-
-        bar = QToolBar()
-        bar.addWidget(self.make_group("View",views))
-        bar.addSeparator()
-        bar.addWidget(self.make_group("Show",visibility))
-        return bar
-
-    def set_view_flag(self,flag,on):
-        setattr(self.scene,flag,on)
-        self.scene.refresh_visibility()
 
     ## Spacemouse Current view
     def current_view(self):
