@@ -1,0 +1,137 @@
+import sys
+from OCC.Display.backend import load_backend
+load_backend("pyqt5")
+from OCC.Display.qtDisplay import qtViewer3d
+
+from PyQt5.QtCore import Qt
+from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+                             QDockWidget, QSplitter, QGroupBox, QLabel, QTabWidget,
+                             QPushButton, QSlider, QComboBox, QPlainTextEdit, QFileDialog, QDialog)
+from preferences import Preferences, PreferencesDialog
+from scene import Scene
+from datetime import datetime
+from widgets import make_view_toolbar
+
+class SimWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Kinematic Simulator - Alpha Build 0.0")
+        self.resize(1400,900)
+        self.prefs = Preferences()
+        self.scene = Scene(self.prefs)
+
+        self.make_menus()
+        self.setCentralWidget(self.make_centre())
+        self.addDockWidget(Qt.LeftDockWidgetArea, self.make_left_dock())
+        self.addDockWidget(Qt.BottomDockWidgetArea, self.make_log_dock())
+        self.setCorner(Qt.BottomLeftCorner, Qt.LeftDockWidgetArea)
+
+    def make_menus(self):
+        file_menu = self.menuBar().addMenu("File")
+        file_menu.addAction("Open Project...").triggered.connect(self.on_open_project)
+        file_menu.addAction("Save Project...")
+        file_menu.addSeparator()
+        file_menu.addAction("Exit").triggered.connect(self.close)
+        self.menuBar().addMenu("Edit").addAction("Preferences...").triggered.connect(self.open_preferences)
+        self.menuBar().addMenu("Tools")
+        self.menuBar().addMenu("View")
+
+    def make_centre(self):
+        ribbon = QTabWidget()
+        for name in ["Trajectory", "Collisions", "Click-n-Drag", "View", "Appearance", "Plots"]:
+            if name == "View":
+                page = make_view_toolbar(self.scene, self)
+            else:
+                page = QLabel(f" {name} tools go here")
+            ribbon.addTab(page, name)
+        ribbon.setMaximumHeight(80)
+
+        self.viewer= qtViewer3d(self)
+
+        self.start_button = QPushButton("Start")
+        self.pause_button = QPushButton("Pause")
+        self.stop_button = QPushButton("Stop")
+        self.time_slider = QSlider(Qt.Horizontal)
+        self.time_slider.setEnabled(False)
+        self.time_label = QLabel("t = 0.000s")
+        self.time_scale = QComboBox()
+        self.time_scale.addItems(["0.1x","0.25x","0.5x","0.75x","1x","2x"])
+        self.time_scale.setCurrentText("1x")
+
+        playback = QHBoxLayout()
+        for w in (self.start_button, self.pause_button, self.stop_button):
+            playback.addWidget(w)
+        playback.addWidget(self.time_slider, 1)
+        playback.addWidget(self.time_label)
+        playback.addWidget(self.time_scale)
+
+        centre = QWidget()
+        layout = QVBoxLayout(centre)
+        layout.setContentsMargins(0,0,0,0)
+        layout.addWidget(ribbon)
+        layout.addWidget(self.viewer,1)
+        layout.addLayout(playback)
+        return centre
+
+    def placeholder_box(self, title, text):
+        box = QGroupBox(title)
+        QVBoxLayout(box).addWidget(QLabel(text))
+        return box
+
+    def make_left_dock(self):
+        splitter = QSplitter(Qt.Vertical)
+        splitter.addWidget(self.placeholder_box("Bodies", "From project"))
+        splitter.addWidget(self.placeholder_box("Forces","Loads, Springs, Gravity"))
+        splitter.addWidget(self.placeholder_box("Initial conditions", "q0,q-dot0 per link"))
+        splitter.addWidget(self.placeholder_box("Joint elements", "Damping, friction, motors"))
+        dock = QDockWidget("Model",self)
+        dock.setWidget(splitter)
+        return dock
+
+    def make_log_dock(self):
+        self.log_box = QPlainTextEdit()
+        self.log_box.setReadOnly(True)
+        self.log_box.setMaximumBlockCount(200)
+        
+        line = self.log_box.fontMetrics().lineSpacing()
+        margins = 2*self.log_box.frameWidth() + 2*int(self.log_box.document().documentMargin())
+        self.log_box.setFixedHeight(3 * line + margins)
+        
+        dock = QDockWidget("Log",self)
+        dock.setWidget(self.log_box)
+        return dock
+    
+    def log(self,message):
+        self.log_box.appendPlainText(f"[{datetime.now():%H:%M:%S}]: {message}")
+
+    def on_open_project(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Open Project", "", "Kinematics Project (*kin)")
+        if path:
+            self.open_project(path)
+
+    def open_project(self, path):
+        try:
+            warnings = self.scene.open_project(path)
+        except Exception as e:
+            self.log(f"Could not open {path}: {e}")
+            return
+        for warning in warnings:
+            self.log(warning)
+        self.scene.display.FitAll()
+        self.log(f"Opened {path}")
+
+    def open_preferences(self):
+        dialog = PreferencesDialog(self.prefs, self)
+        if dialog.exec_() == QDialog.Accepted:
+            dialog.save_values()
+            self.scene.redraw_all()
+            self.log("Preferences applied")
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    window = SimWindow()
+    window.show()
+    window.viewer.InitDriver()
+    window.scene.display = window.viewer._display
+    window.log("Ready")
+    app.exec_()
