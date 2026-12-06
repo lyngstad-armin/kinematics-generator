@@ -770,15 +770,15 @@ class MainWindow(QMainWindow):
             surf = BRepAdaptor_Surface(face)
             kind = surf.GetType()
             if kind == GeomAbs_Plane:
-                print(f"Selected Plane face")
+                self.log("Selected Plane face")
             elif kind == GeomAbs_Cylinder:
-                print(f"Selected Cylinder with radius {surf.Cylinder().Radius()}")
+                self.log(f"Selected Cylinder with radius {surf.Cylinder().Radius()}")
             else:
-                print("Selected unknown face type")
+                self.log("Selected unknown face type")
 
             body = self.find_body(face)
             if body is not None:
-                print(f"Face selected on body: {body.name}")
+                self.log(f"Face selected on body: {body.name}")
                 self.tree.scrollToItem(body.item)
                 self.tree.setCurrentItem(body.item)
                 self.select_for_slider(body)
