@@ -10,7 +10,7 @@ from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QH
 from preferences import Preferences, PreferencesDialog
 from scene import Scene
 from datetime import datetime
-from widgets import make_view_toolbar
+from widgets import make_view_toolbar, Viewer
 
 class SimWindow(QMainWindow):
     def __init__(self):
@@ -46,7 +46,7 @@ class SimWindow(QMainWindow):
             ribbon.addTab(page, name)
         ribbon.setMaximumHeight(80)
 
-        self.viewer= qtViewer3d(self)
+        self.viewer= Viewer(self)
 
         self.start_button = QPushButton("Start")
         self.pause_button = QPushButton("Pause")

@@ -361,7 +361,7 @@ class Scene:
     ## Redraw all
     def redraw_all(self):
         for body in self.bodies:
-            if body.ais is None:
+            if body.ais is not None:
                 self.style_body(body)
             self.draw_body_frame(body)
             self.draw_joint_axis(body)

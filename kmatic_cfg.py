@@ -8,7 +8,7 @@ import numpy as np
 
 ## OpenGL
 from PyQt5.QtWebEngineWidgets import QWebEngineView
-from PyQt5.QtCore import Qt, QCoreApplication, QUrl, pyqtSignal, QTimer
+from PyQt5.QtCore import Qt, QCoreApplication, QUrl, QTimer
 QCoreApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
 # QT Imports
 from PyQt5.QtWidgets import QApplication, QMainWindow, QListWidgetItem
@@ -48,27 +48,9 @@ from spacemouse_nav import SpaceMouseNav
 from model import Body, Joint, dot
 from preferences import Preferences, PreferencesDialog
 from step_io import write_kin
-from widgets import make_view_toolbar
+from widgets import make_view_toolbar, Viewer
 
 from scene import Scene
-
-## Custom subclass to interrupt for context menu in the 3d viewer
-class Viewer(qtViewer3d):
-    right_clicked = pyqtSignal(object)
-
-    ## Click detection and transparency
-    def mousePressEvent(self, event):
-        if event.button() == Qt.RightButton:
-            self.right_press_pos = event.pos()
-        super().mousePressEvent(event)
-
-    ## Click release and context menu 
-    def mouseReleaseEvent(self, event):
-        super().mouseReleaseEvent(event)
-        if event.button() == Qt.RightButton:
-            moved = (event.pos() - self.right_press_pos).manhattanLength()
-            if moved < 5:
-                self.right_clicked.emit(event.pos())
 
 class MainWindow(QMainWindow):
     def __init__(self):

@@ -1,4 +1,8 @@
 from PyQt5.QtWidgets import QGroupBox, QHBoxLayout, QToolButton, QToolBar, QAction
+from PyQt5.QtCore import Qt, pyqtSignal
+from OCC.Display.backend import load_backend
+load_backend("pyqt5")
+from OCC.Display.qtDisplay import qtViewer3d
 
 def make_group(title, actions):
     box = QGroupBox(title)
@@ -32,3 +36,24 @@ def make_view_toolbar(scene, parent):
     bar.addSeparator()
     bar.addWidget(make_group("Show", visibility))
     return bar
+
+## Custom subclass to interrupt for context menu in the 3d viewer
+class Viewer(qtViewer3d):
+    right_clicked = pyqtSignal(object)
+
+    ## Click detection and transparency
+    def mousePressEvent(self, event):
+        if event.button() == Qt.RightButton:
+            self.right_press_pos = event.pos()
+        super().mousePressEvent(event)
+
+    ## Click release and context menu 
+    def mouseReleaseEvent(self, event):
+        if not self._drawbox:
+            self._select_area = False
+            self._zoom_area = False
+        super().mouseReleaseEvent(event)
+        if event.button() == Qt.RightButton:
+            moved = (event.pos() - self.right_press_pos).manhattanLength()
+            if moved < 5:
+                self.right_clicked.emit(event.pos())
