@@ -20,6 +20,14 @@ def list_to_pnt(values):
 def dot(a,b):
     return a.X() * b.X() + a.Y() * b.Y() + a.Z() * b.Z()
 
+## Check if axis is aligned with frame (only inertial for now)
+def aligned_axis( d, frame, tol=1e-6):
+    components = [d.Dot(frame.XDirection()), d.Dot(frame.YDirection()), d.Dot(frame.Direction())]
+    for i, c in enumerate(components, start = 1):
+        if abs(abs(c) -1) < tol:
+            return i, (1 if c > 0 else -1)
+    return None
+
 class Body:
     def __init__(self,name):
         self.name = name

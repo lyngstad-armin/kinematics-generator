@@ -45,7 +45,7 @@ from PyQt5.QtWidgets import QDialog
 from PyQt5.QtWidgets import QToolBar, QToolButton, QGroupBox, QAction
 from spacemouse_nav import SpaceMouseNav
 
-from model import Body, Joint, dot
+from model import Body, Joint, dot, aligned_axis
 from preferences import Preferences, PreferencesDialog
 from step_io import write_kin
 from widgets import make_view_toolbar, Viewer
@@ -409,7 +409,7 @@ class MainWindow(QMainWindow):
             else:
                 self.log("A prismatic link needs a cylindrical or flat face")
             return
-        if self.aligned_axis(axis.Direction(), self.scene.body_frame(body)) is None:
+        if aligned_axis(axis.Direction(), self.scene.body_frame(body)) is None:
                     self.log("Only motion links along the body frame's e1, e2 or e3 are supported for now")
                     return
         
@@ -418,14 +418,6 @@ class MainWindow(QMainWindow):
         self.log(f"{body.name}: {kind} link set")
 
         self.scene.draw_joint_axis(body)
-
-    ## Check if axis is aligned with frame (only inertial for now)
-    def aligned_axis(self, d, frame, tol=1e-6):
-        components = [d.Dot(frame.XDirection()), d.Dot(frame.YDirection()), d.Dot(frame.Direction())]
-        for i, c in enumerate(components, start = 1):
-            if abs(abs(c) -1) < tol:
-                return i, (1 if c > 0 else -1)
-        return None
 
     ## Find face centre
     def face_centre(self, face):
@@ -443,7 +435,7 @@ class MainWindow(QMainWindow):
     ## Name directions
     def direction_text(self, body):
         d = body.joint.axis.Direction()
-        aligned = self.aligned_axis(d, self.scene.body_frame(body))
+        aligned = aligned_axis(d, self.scene.body_frame(body))
         if aligned is None:
             return f"({d.X():.2f}, {d.Y():.2f}, {d.Z():.2f})"
         i, sign = aligned
@@ -451,6 +443,8 @@ class MainWindow(QMainWindow):
 
     ## Ground body
     def make_ground(self, body):
+        if self.sim is not None:
+            self.stop_simulation() 
         old_ground = self.scene.ground_body
         self.scene.ground_body = body
         body.parent = None
@@ -972,7 +966,7 @@ class MainWindow(QMainWindow):
         self.scene.draw_body_frame(body)
         self.log(f"{body.name}: frame axis {axis_index} oriented along face")
 
-        if body.joint is not None and self.aligned_axis(body.joint.axis.Direction(), self.scene.body_frame(body)) is None:
+        if body.joint is not None and aligned_axis(body.joint.axis.Direction(), self.scene.body_frame(body)) is None:
             self.log(f"Warning: {body.name}'s motion link is no longer along a frame axis")
 
         if body is self.scene.ground_body:
@@ -1048,85 +1042,10 @@ class MainWindow(QMainWindow):
         name = f"e{axis}" if sign > 0 else f"-e{axis}"
         self.log(f"Gravity set to {name} of ground frame")
 
-    ## Packing frame axes and origin
-    def frame_axes(self, body):
-        f = self.scene.body_frame(body)
-        return [f.XDirection(), f.YDirection(), f.Direction()], f.Location()
-
-    ## Export order of frames
-    def export_order(self):
-        order = []
-        def visit(body):
-            for child in self.scene.children_of(body):
-                order.append(child)
-                visit(child)
-        visit(self.scene.ground_body)
-        return order
-
-    ## Frame to dict
-    def frame_to_dict(self, body, parent_index):
-        axes_c, origin_c = self.frame_axes(body)
-        axes_p, origin_p = self.frame_axes(body.parent)
-
-        # Relative transform (mm -> m)
-        R_rel = [[dot(axes_p[i], axes_c[j]) for j in range(3)] for i in range(3)]
-        offset = gp_Vec(origin_p,origin_c)
-        p_rel = [dot(axes_p[i], offset) * 1e-3 for i in range(3)]
-
-        # Inertia is calculated in world axis and rotated back to body frame via: R^T * I * R
-        if body.massless:
-            mass, J = None, None
-        else:
-            k = body.density * 1e-12
-            I = body.inertia
-            J = [[k * sum(axes_c[i].Coord(a + 1) * I.Value(a + 1, b + 1) * axes_c[j].Coord(b + 1)
-                            for a in range(3) for b in range(3))
-                            for j in range(3)] for i in range(3)]
-            mass = body.volume * body.density * 1e-6
-
-        # Joint
-        joint = None
-        if body.joint is not None:
-            jt = body.joint
-            aligned = self.aligned_axis(jt.axis.Direction(), self.scene.body_frame(body))
-            if aligned is None:
-                raise ValueError(f"{body.name}: motion link is not along a frame axis")
-            axis, sign = aligned
-            joint = {
-                    "type": jt.kind,
-                    "axis": axis,
-                    "sign": sign,
-                    "rotation":"post",
-                     }
-            if jt.kind == "revolute":
-                # Joint location from child frame
-                s_world = gp_Vec(jt.axis.Location(),origin_c)
-                joint["s_cm_from_joint"] = [dot(axes_c[i], s_world) * 1e-3 for i in range(3)]
-                # Joint location from parent frame
-                jt_world = gp_Vec(origin_p, jt.axis.Location())
-                joint["s_joint_from_parent_cm"] = [dot(axes_p[i], jt_world) *1e-3 for i in range(3)]
-
-                # Joint limit
-                if jt.limited:
-                    joint["min"], joint["max"] = math.radians(jt.min), math.radians(jt.max)
-                else:
-                    joint["min"], joint["max"] = None, None
-            else:
-                joint["min"], joint["max"] = jt.min * 1e-3, jt.max * 1e-3
-        return {
-            "name" : body.name,
-            "parent" : parent_index,
-            "R_rel" : R_rel,
-            "p_rel" : p_rel,
-            "joint" : joint,
-            "mass" : mass,
-            "inertia" : J,
-        }
-
     ## Export kinematics to JSON
     def on_export_kinematics(self):
         try:
-            data, order = self.kinematics_dict()
+            data, order = self.scene.kinematics_dict()
         except ValueError as e:
             self.log(f"Export stopped: {e}")
             return
@@ -1147,27 +1066,13 @@ class MainWindow(QMainWindow):
             json.dump(data,f,indent=2)
         self.log(f"Kinematics exported to {path} ({len(data["frames"])} frames)")
 
-    ## Pack kinematics to dict
-    def kinematics_dict(self):
-        if self.scene.ground_body is None:
-                    self.log("Set a ground body before exporting")
-                    return
-        order = self.export_order()
-        index = {b: i for i, b in enumerate(order)}
-        frames = [self.frame_to_dict(b, index.get(b.parent)) for b in order]
-        data = {
-                    "format" : 1,
-                    "units" : {"length": "m", "mass" : "kg", "angle": "rad"},
-                    "gravity": None if self.scene.gravity is None
-                                else {"axis" : self.scene.gravity[0], "sign" : self.scene.gravity[1]},
-                    "frames": frames,
-                }
-        return data, order
-
     ## Build matrices for matrix page
     def build_matrices(self):
+        self.dyn = None
+        self.matrix_gravity = None
+        self.matrix_bodies = None
         try:
-            data, order = self.kinematics_dict()
+            data, order = self.scene.kinematics_dict()
             chain, gravity = chain_from_dict(data)
         except ValueError as e:
             self.log(f"Can't build matrices: {e}")

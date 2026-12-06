@@ -17,7 +17,7 @@ from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakeCone
 from OCC.Core.BRepAlgoAPI import BRepAlgoAPI_Fuse
 
 from preferences import AXIS_COLORS
-from model import Body, Joint, dir_to_list, pnt_to_list, list_to_dir, list_to_pnt
+from model import Body, Joint, dir_to_list, pnt_to_list, list_to_dir, list_to_pnt, dot, aligned_axis
 from step_io import read_step_bodies, read_kin
 
 import os, tempfile
@@ -372,3 +372,95 @@ class Scene:
     def set_view_flag(self,flag,on):
         setattr(self,flag,on)
         self.refresh_visibility()
+
+    ## Packing frame axes and origin
+    def frame_axes(self, body):
+        f = self.body_frame(body)
+        return [f.XDirection(), f.YDirection(), f.Direction()], f.Location()
+
+    
+    ## Export order of frames
+    def export_order(self):
+        order = []
+        def visit(body):
+            for child in self.children_of(body):
+                order.append(child)
+                visit(child)
+        visit(self.ground_body)
+        return order
+
+        ## Frame to dict
+    def frame_to_dict(self, body, parent_index):
+        axes_c, origin_c = self.frame_axes(body)
+        axes_p, origin_p = self.frame_axes(body.parent)
+
+        # Relative transform (mm -> m)
+        R_rel = [[dot(axes_p[i], axes_c[j]) for j in range(3)] for i in range(3)]
+        offset = gp_Vec(origin_p,origin_c)
+        p_rel = [dot(axes_p[i], offset) * 1e-3 for i in range(3)]
+
+        # Inertia is calculated in world axis and rotated back to body frame via: R^T * I * R
+        if body.massless:
+            mass, J = None, None
+        else:
+            k = body.density * 1e-12
+            I = body.inertia
+            J = [[k * sum(axes_c[i].Coord(a + 1) * I.Value(a + 1, b + 1) * axes_c[j].Coord(b + 1)
+                            for a in range(3) for b in range(3))
+                            for j in range(3)] for i in range(3)]
+            mass = body.volume * body.density * 1e-6
+
+        # Joint
+        joint = None
+        if body.joint is not None:
+            jt = body.joint
+            aligned = aligned_axis(jt.axis.Direction(), self.body_frame(body))
+            if aligned is None:
+                raise ValueError(f"{body.name}: motion link is not along a frame axis")
+            axis, sign = aligned
+            joint = {
+                    "type": jt.kind,
+                    "axis": axis,
+                    "sign": sign,
+                    "rotation":"post",
+                     }
+            if jt.kind == "revolute":
+                # Joint location from child frame
+                s_world = gp_Vec(jt.axis.Location(),origin_c)
+                joint["s_cm_from_joint"] = [dot(axes_c[i], s_world) * 1e-3 for i in range(3)]
+                # Joint location from parent frame
+                jt_world = gp_Vec(origin_p, jt.axis.Location())
+                joint["s_joint_from_parent_cm"] = [dot(axes_p[i], jt_world) *1e-3 for i in range(3)]
+
+                # Joint limit
+                if jt.limited:
+                    joint["min"], joint["max"] = math.radians(jt.min), math.radians(jt.max)
+                else:
+                    joint["min"], joint["max"] = None, None
+            else:
+                joint["min"], joint["max"] = jt.min * 1e-3, jt.max * 1e-3
+        return {
+            "name" : body.name,
+            "parent" : parent_index,
+            "R_rel" : R_rel,
+            "p_rel" : p_rel,
+            "joint" : joint,
+            "mass" : mass,
+            "inertia" : J,
+        }
+
+    ## Pack kinematics to dict
+    def kinematics_dict(self):
+        if self.ground_body is None:
+                    raise ValueError("Set a ground body first")
+        order = self.export_order()
+        index = {b: i for i, b in enumerate(order)}
+        frames = [self.frame_to_dict(b, index.get(b.parent)) for b in order]
+        data = {
+                    "format" : 1,
+                    "units" : {"length": "m", "mass" : "kg", "angle": "rad"},
+                    "gravity": None if self.gravity is None
+                                else {"axis" : self.gravity[0], "sign" : self.gravity[1]},
+                    "frames": frames,
+                }
+        return data, order
