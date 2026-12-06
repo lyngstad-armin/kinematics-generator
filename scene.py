@@ -464,3 +464,11 @@ class Scene:
                     "frames": frames,
                 }
         return data, order
+
+    def pose_to_q(self, order, coord_frame):
+        return [order[k].joint.to_q() for k in coord_frame]
+
+    def q_to_pose(self, order, coord_frame, q):
+        for i, k in enumerate(coord_frame):
+            order[k].joint.set_from_q(q[i])
+        self.update_positions()

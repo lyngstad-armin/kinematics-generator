@@ -1,4 +1,5 @@
 from OCC.Core.gp import gp_Pnt, gp_Dir, gp_Trsf
+import math
 
 # Pack direction vectors
 def dir_to_list(d):
@@ -70,3 +71,14 @@ class Joint:
             self.min, self.max = -180.0, 180.0
         else:
             self.min, self.max = -100.0, 100.0
+
+    def to_q(self, value = None):
+        v = self.value if value is None else value
+        return math.radians(v) if self.kind == "revolute" else v * 1e-3
+
+    def set_from_q(self,q):
+        if self.kind == "revolute":
+            deg = math.degrees(q)
+            self.value = deg if self.limited else (deg + 180) % 360 - 180
+        else:
+            self.value = q * 1e3

@@ -1070,7 +1070,7 @@ class MainWindow(QMainWindow):
     def build_matrices(self):
         self.dyn = None
         self.matrix_gravity = None
-        self.matrix_bodies = None
+        self.matrix_bodies = []
         try:
             data, order = self.scene.kinematics_dict()
             chain, gravity = chain_from_dict(data)
@@ -1109,10 +1109,7 @@ class MainWindow(QMainWindow):
         self.sim = Simulator(self.dyn, self.matrix_gravity)
 
         # Start from pose on screen
-        q0 = []
-        for k in self.dyn.chain.coord_frame:
-            j = self.matrix_bodies[k].joint
-            q0.append(math.radians(j.value) if j.kind == "revolute" else j.value * 1e-3)
+        q0 = self.scene.pose_to_q(self.matrix_bodies, self.dyn.chain.coord_frame)
 
         # Slight kick in start of sim
         kick = []
@@ -1166,14 +1163,8 @@ class MainWindow(QMainWindow):
             return
         self.sim_state = (q, qd)
 
-        for i, k in enumerate(self.dyn.chain.coord_frame):
-            j = self.matrix_bodies[k].joint
-            if j.kind == "revolute":
-                deg = math.degrees(q[i])
-                j.value = deg if j.limited else (deg + 180) % 360 -180
-            else:
-                j.value = q[i] * 1e3
-        self.scene.update_positions()
+        self.scene.q_to_pose(self.matrix_bodies, self.dyn.chain.coord_frame, q)
+
         if self.slider_body is not None and not self.joint_slider.isSliderDown():
             self.select_for_slider(self.slider_body)
 
@@ -1187,7 +1178,7 @@ class MainWindow(QMainWindow):
 
     ## Slider target coordinate
     def slider_target(self, body, value):
-        return math.radians(value) if body.joint.kind == "revolute" else value * 1e-3
+        return body.joint.to_q(value)
 
     ## Slider pressed behaviour
     def on_slider_pressed(self):
