@@ -14,7 +14,7 @@ from widgets import make_view_toolbar, Viewer
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),"MFM"))
 from sim_engine import engine_from_scene
 from MFM.forces import JointDamping
-from plot import CornerPanel, ShortPlot
+from plot import CornerPanel, PlotSlot, signal_choices
 
 class SimWindow(QMainWindow):
     def __init__(self):
@@ -24,17 +24,18 @@ class SimWindow(QMainWindow):
         self.prefs = Preferences()
         self.scene = Scene(self.prefs)
 
-        self.make_menus()
-        self.setCentralWidget(self.make_centre())
-        self.addDockWidget(Qt.LeftDockWidgetArea, self.make_left_dock())
-        self.addDockWidget(Qt.BottomDockWidgetArea, self.make_log_dock())
-        self.setCorner(Qt.BottomLeftCorner, Qt.LeftDockWidgetArea)
-
         #Simulation state
         self.engine = None
         self.system = None
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
+
+
+        self.make_menus()
+        self.setCentralWidget(self.make_centre())
+        self.addDockWidget(Qt.LeftDockWidgetArea, self.make_left_dock())
+        self.addDockWidget(Qt.BottomDockWidgetArea, self.make_log_dock())
+        self.setCorner(Qt.BottomLeftCorner, Qt.LeftDockWidgetArea)
 
     def make_menus(self):
         file_menu = self.menuBar().addMenu("File")
@@ -59,12 +60,16 @@ class SimWindow(QMainWindow):
         self.viewer= Viewer(self)
 
         self.plot_panel = CornerPanel(self.viewer)
-        self.plot_panel.setFixedSize(340,360)
-        plot_layout = QVBoxLayout(self.plot_panel)
-        plot_layout.setContentsMargins(0,0,0,0)
-        self.short_plots = [ShortPlot(), ShortPlot()]
-        for p in self.short_plots:
-            plot_layout.addWidget(p)
+        self.plot_panel.setFixedWidth(340)
+        self.plot_layout = QVBoxLayout(self.plot_panel)
+        self.plot_layout.setContentsMargins(8,8,8,8)
+        self.plot_layout.setSpacing(8)
+        add_plot = QPushButton("+ Add plot")
+        add_plot.clicked.connect(self.add_plot)
+        self.plot_layout.addWidget(add_plot)
+        self.plot_slots = []
+        self.plot_choices = []
+        self.add_plot()
 
         self.start_button = QPushButton("Start")
         self.start_button.clicked.connect(self.start_simulation)
@@ -140,6 +145,7 @@ class SimWindow(QMainWindow):
         for warning in warnings:
             self.log(warning)
         self.scene.display.FitAll()
+        self.refresh_plot_choices()
         self.log(f"Opened {path}")
 
     def open_preferences(self):
@@ -159,14 +165,14 @@ class SimWindow(QMainWindow):
             except ValueError as e:
                 self.log(f"Can't simulate: {e}")
                 return
+            self.start_q = self.system.q.copy()
             M0 = self.system.sim.mass_matrix(self.system.q)
             self.system.elements.append(JointDamping(np.diag(M0) / self.prefs.get("simulation/damping_tau_s")))
             
             # Default plot signals
-            self.short_plots[0].show_signal(0,"q",0)
-            self.short_plots[1].show_signal(0,"qd",0)
+            for slot in self.plot_slots:
+                slot.on_choice(slot.choice.currentIndex())
 
-            self.start_q = self.system.q.copy()
             self.log("Simulation started")
         self.last_wall = time.perf_counter()
         self.rate_mark = (self.last_wall, self.engine.t)
@@ -198,8 +204,8 @@ class SimWindow(QMainWindow):
         self.scene.q_to_pose(self.system.order, self.system.dyn.chain.coord_frame, self.system.q)
 
         # Update plot signals
-        for p in self.short_plots:
-            p.update_from(self.engine.recorder)
+        for slot in self.plot_slots:
+            slot.update_from(self.engine.recorder)
         
         # Achieved time scale
         wall_mark, t_mark = self.rate_mark
@@ -209,7 +215,37 @@ class SimWindow(QMainWindow):
             self.rate_mark = (now, self.engine.t)
         self.time_label.setText(f"t = {self.engine.t:.3f} s{self.rate_text}")
 
-    
+    def refresh_plot_choices(self):
+        try:
+            _, order = self.scene.kinematics_dict()
+        except ValueError:
+            order = []
+        coord_frame = [k for k, body in enumerate(order) if body.joint is not None]
+        self.plot_choices = signal_choices(order,coord_frame)
+        for i, slot in enumerate(self.plot_slots):
+            slot.set_choices(self.plot_choices,i)
+        
+    def add_plot(self):
+        if self.viewer.isVisible() and self.plot_panel.height() + 188 > self.viewer.height() - 24:
+            self.log("No room for another plot")
+            return
+        slot = PlotSlot()
+        slot.closed.connect(self.remove_plot)
+        self.plot_layout.insertWidget(len(self.plot_slots), slot)
+        self.plot_slots.append(slot)
+        slot.show()
+        slot.set_choices(self.plot_choices, len(self.plot_slots) - 1)
+        if self.engine is not None:
+            slot.update_from(self.engine.recorder)
+        self.plot_panel.fit()
+        
+    def remove_plot(self,slot):
+        self.plot_slots.remove(slot)
+        self.plot_layout.removeWidget(slot)
+        slot.hide()
+        slot.deleteLater()
+        self.plot_panel.fit()
+
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     window = SimWindow()
