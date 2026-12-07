@@ -1,9 +1,10 @@
-import sys
+import sys, os, time
+import numpy as np
 from OCC.Display.backend import load_backend
 load_backend("pyqt5")
 from OCC.Display.qtDisplay import qtViewer3d
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
                              QDockWidget, QSplitter, QGroupBox, QLabel, QTabWidget,
                              QPushButton, QSlider, QComboBox, QPlainTextEdit, QFileDialog, QDialog)
@@ -11,6 +12,9 @@ from preferences import Preferences, PreferencesDialog
 from scene import Scene
 from datetime import datetime
 from widgets import make_view_toolbar, Viewer
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),"MFM"))
+from sim_engine import engine_from_scene
+from MFM.forces import JointDamping
 
 class SimWindow(QMainWindow):
     def __init__(self):
@@ -25,6 +29,12 @@ class SimWindow(QMainWindow):
         self.addDockWidget(Qt.LeftDockWidgetArea, self.make_left_dock())
         self.addDockWidget(Qt.BottomDockWidgetArea, self.make_log_dock())
         self.setCorner(Qt.BottomLeftCorner, Qt.LeftDockWidgetArea)
+
+        #Simulation state
+        self.engine = None
+        self.system = None
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.tick)
 
     def make_menus(self):
         file_menu = self.menuBar().addMenu("File")
@@ -49,8 +59,11 @@ class SimWindow(QMainWindow):
         self.viewer= Viewer(self)
 
         self.start_button = QPushButton("Start")
+        self.start_button.clicked.connect(self.start_simulation)
         self.pause_button = QPushButton("Pause")
+        self.pause_button.clicked.connect(self.pause_simulation)
         self.stop_button = QPushButton("Stop")
+        self.stop_button.clicked.connect(self.stop_simulation)
         self.time_slider = QSlider(Qt.Horizontal)
         self.time_slider.setEnabled(False)
         self.time_label = QLabel("t = 0.000s")
@@ -105,6 +118,7 @@ class SimWindow(QMainWindow):
         self.log_box.appendPlainText(f"[{datetime.now():%H:%M:%S}]: {message}")
 
     def on_open_project(self):
+        self.stop_simulation()
         path, _ = QFileDialog.getOpenFileName(self, "Open Project", "", "Kinematics Project (*kin)")
         if path:
             self.open_project(path)
@@ -127,6 +141,55 @@ class SimWindow(QMainWindow):
             self.scene.redraw_all()
             self.log("Preferences applied")
 
+    def start_simulation(self):
+        if self.engine is None:
+            try:
+                self.engine, self.system = engine_from_scene(self.scene, dt=self.prefs.get("simulation/step_s"))
+            except ValueError as e:
+                self.log(f"Can't simulate: {e}")
+                return
+            M0 = self.system.sim.mass_matrix(self.system.q)
+            self.system.elements.append(JointDamping(np.diag(M0) / self.prefs.get("simulation/damping_tau_s")))
+            self.start_q = self.system.q.copy()
+            self.log("Simulation started")
+        self.last_wall = time.perf_counter()
+        self.rate_mark = (self.last_wall, self.engine.t)
+        self.rate_text = ""
+        self.timer.start(self.prefs.get("simulation/frame_ms"))
+
+    def pause_simulation(self):
+        self.timer.stop()
+
+    def stop_simulation(self):
+        self.timer.stop()
+        if self.engine is not None:
+            self.scene.q_to_pose(self.system.order, self.system.dyn.chain.coord_frame, self.start_q)
+            self.log(f"Simulation stopped at t = {self.engine.t:.3f} s")
+        self.engine, self.system = None, None
+        self.time_label.setText("t = 0.000 s")
+
+    def tick(self):
+        now = time.perf_counter()
+        wall = min(now - self.last_wall, 0.1)
+        self.last_wall = now
+        scale = float(self.time_scale.currentText().rstrip("x"))
+        try:
+            self.engine.advance(wall*scale)
+        except np.linalg.LinAlgError:
+            self.log("Simulation stopped: the mass matrix became singular")
+            self.stop_simulation()
+            return
+        self.scene.q_to_pose(self.system.order, self.system.dyn.chain.coord_frame, self.system.q)
+
+        # Achieved time scale
+        wall_mark, t_mark = self.rate_mark
+        if now - wall_mark > 0.5:
+            achieved = (self.engine.t - t_mark) / (now - wall_mark)
+            self.rate_text = f" (running at {achieved:.2g}x)" if achieved < 0.95 * scale else ""
+            self.rate_mark = (now, self.engine.t)
+        self.time_label.setText(f"t = {self.engine.t:.3f} s{self.rate_text}")
+
+    
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     window = SimWindow()
