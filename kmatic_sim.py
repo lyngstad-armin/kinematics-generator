@@ -142,6 +142,9 @@ class SimWindow(QMainWindow):
             self.log("Preferences applied")
 
     def start_simulation(self):
+        if not self.scene.bodies:
+            self.log("Open a project first")
+            return
         if self.engine is None:
             try:
                 self.engine, self.system = engine_from_scene(self.scene, dt=self.prefs.get("simulation/step_s"))
