@@ -27,8 +27,10 @@ class Engine:
         self.systems = []
         self.couplings = []
         self.leftover = 0.0
+        self.recorder = Recorder()
 
     def step(self):
+        self.recorder.maybe_record(self.t,self.systems)
         for system in self.systems:
             system.step(self.dt, self.t)
         self.t += self.dt
@@ -40,3 +42,22 @@ class Engine:
         for _ in range(steps):
             self.step()
         return steps
+
+class Recorder:
+    def __init__(self,interval=0.01):
+        self.interval = interval
+        self.t = []
+        self.samples = []
+
+    def maybe_record(self,t,systems):
+        if t + 1e-9 < len(self.t) * self.interval:
+            return
+        self.t.append(t)
+        self.samples.append([(s.q.copy(), s.qd.copy(), s.forces(s.q, s.qd, t)) for s in systems])
+
+    def series(self,system, what):
+        column = {"q":0, "qd":1, "tau":2}[what]
+        return np.array(self.t), np.array([sample[system][column] for sample in self.samples])
+
+    def index_at(self,time):
+        return max(0, min(len(self.t) -1, int(time / self.interval + 1e-9)))
