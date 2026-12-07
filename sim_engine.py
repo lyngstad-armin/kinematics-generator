@@ -6,9 +6,17 @@ class ChainSystem:
         self.sim = Simulator(dyn, gravity)
         self.n = self.sim.n
         self.q = np.array(q0, dtype=float)
-        self.qd = np.zeros(self.n if qd0 is None else np.array(qd0, dtype=float))
+        self.qd = np.zeros(self.n) if qd0 is None else np.array(qd0, dtype=float)
+        self.elements = []
 
-    def step(self, dt, tau = None):
+    def forces(self,q,qd,t):
+        tau = np.zeros(self.n)
+        for element in self.elements:
+            tau += element.generalized_force(q,qd,t)
+        return tau
+
+    def step(self, dt, t=0.0):
+        tau = (lambda q, qd: self.forces(q,qd,t)) if self.elements else None
         self.q, self.qd = self.sim.step(self.q, self.qd, dt, tau)
         self.q, self.qd = self.sim.apply_limits(self.q, self.qd)
 
@@ -22,7 +30,7 @@ class Engine:
 
     def step(self):
         for system in self.systems:
-            system.step(self.dt)
+            system.step(self.dt, self.t)
         self.t += self.dt
 
     def advance(self,duration):

@@ -35,3 +35,17 @@ def test_engine_matches_the_simulator():
         q, qd = sim.step(q, qd, 1e-3)
         q, qd = sim.apply_limits(q, qd)
     assert np.allclose(chain.q, q) and np.allclose(chain.qd, qd)
+
+def test_force_elements_are_added_up():
+    """Two half-strength dampers on a chain must act exactly like one full-strength damper."""
+    from MFM.forces import JointDamping
+    dyn = pendulum_dyn()
+    results = []
+    for dampers in ([JointDamping([0.3])], [JointDamping([0.15]), JointDamping([0.15])]):
+        engine = Engine(dt=1e-3)
+        chain = ChainSystem(dyn, gravity=(2, -1), q0=[0.3])
+        chain.elements.extend(dampers)
+        engine.systems.append(chain)
+        engine.advance(0.5)
+        results.append(chain.q.copy())
+    assert np.allclose(results[0], results[1])

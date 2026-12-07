@@ -20,7 +20,9 @@ class Simulator:
         One RK4 step of full state
         """
         def f(q,qd):
-            return qd, self.accel(q,qd,tau)
+            t = tau(q,qd) if callable(tau) else tau
+            return qd, self.accel(q,qd,t)
+        
         k1q, k1v = f(q, qd)
         k2q, k2v = f(q + dt / 2 * k1q, qd + dt / 2 * k1v)
         k3q, k3v = f(q + dt / 2 * k2q, qd + dt / 2 * k2v)
