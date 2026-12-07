@@ -1,40 +1,19 @@
 """Small RK4 simulator to watch gravity act on current kinematic chain"""
 import numpy as np
-import symengine as se
-
-G = 9.81
-
-def gravity_forces(dyn,gravity,g=G):
-    """F* = B^T F where F = {mg;0} for every body with mass
-    gravity is (axis, sign) in the inertial frame, or None
-    """
-    massed = [f for f in dyn.chain.frames if f.has_mass]
-    F = se.zeros(6*len(massed), 1)
-    if gravity is not None:
-        axis, sign = gravity
-        for row, f in enumerate(massed):
-            F[6 * row + axis - 1] = sign * g * f.mass
-    return dyn.B.T * F
+from MFM.numeric import NumericModel, G
 
 class Simulator:
-    def __init__(self,dyn,gravity,g=G,damping=0.0):
-        self.n = len(dyn.q)
-        args = list(dyn.q) + list(dyn.qd)
-        self.M_f = se.Lambdify(args, dyn.M_star)
-        self.N_f = se.Lambdify(args, dyn.N_star)
-        self.F_f = se.Lambdify(args, gravity_forces(dyn,gravity,g))
+    def __init__(self,dyn,gravity,g = G,damping=0.0):
+        self.model = NumericModel(dyn,gravity,g)
+        self.n = self.model.n
         self.damping = damping
-        self.limits = [getattr(dyn.chain.frames[k], "limits", None) for k in dyn.chain.coord_frame]
+        self.limits = self.model.limits
 
     def accel(self, q, qd, tau= None):
-        x = np.concatenate([q,qd])
-        M = np.array(self.M_f(x), dtype=float).reshape(self.n,self.n)
-        N = np.array(self.N_f(x), dtype=float).reshape(self.n,self.n)
-        F = np.array(self.F_f(x), dtype=float).reshape(self.n)
-        rhs = F - N @ qd - self.damping * qd
-        if tau is not None:
-            rhs = rhs + tau
-        return np.linalg.solve(M, rhs)
+        return self.model.accel(q,qd,tau,self.damping)
+
+    def mass_matrix(self,q):
+        return self.model.mass_matrix(q)
 
     def step(self, q, qd, dt, tau = None):
         """
@@ -49,10 +28,6 @@ class Simulator:
         q_new = q + dt / 6 * (k1q + 2 * k2q + 2 * k3q + k4q)
         qd_new = qd + dt / 6 * (k1v + 2 * k2v + 2 * k3v + k4v)
         return q_new, qd_new
-
-    def mass_matrix(self, q):
-        x = np.concatenate([q, np.zeros(self.n)])
-        return np.array(self.M_f(x), dtype=float).reshape(self.n,self.n)
 
     def apply_limits(self,q,qd):
         """ Hard stops for joint limits"""

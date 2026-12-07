@@ -1123,7 +1123,7 @@ class MainWindow(QMainWindow):
         TAU = self.prefs.get("simulation/damping_tau_s")
         n = len(q0)
         x0 = np.concatenate([np.array(q0), np.zeros(n)])
-        M0 = np.array(self.sim.M_f(x0), dtype=float).reshape(n,n)
+        M0 = np.array(self.sim.model.M_f(x0), dtype=float).reshape(n,n)
         self.sim.damping = np.diag(M0) / TAU
 
         # Virtual servo
