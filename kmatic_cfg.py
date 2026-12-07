@@ -327,49 +327,10 @@ class MainWindow(QMainWindow):
             return
         face = topods.Face(shape)
         body = self.find_body(face)
-        
-        menu = QMenu(self)
-        if body is not None:
-            self.log(f"Face on body {body.name} selected") 
 
-            # Revolute selector
-            set_rotation = menu.addAction("Set Revolute Joint")
-            set_rotation.triggered.connect(lambda: self.set_joint(body, face, "revolute"))
-
-            # Prismatic selector
-            set_extension = menu.addAction("Set Prismatic Joint")
-            set_extension.triggered.connect(lambda: self.set_joint(body, face, "prismatic"))
-
-            menu.addSeparator()
-
-            # Make Ground/Inertial Selector
-            make_ground = menu.addAction("Set as body as ground")
-            make_ground.triggered.connect(lambda: self.make_ground(body))
-
-            if body is self.scene.ground_body:
-                gravity_menu = menu.addMenu("Gravity direction")
-                for sign in (1, -1):
-                    for axis in (1,2,3):
-                        name = f"e{axis}" if sign > 0 else f"-e{axis}"
-                        a = gravity_menu.addAction(name)
-                        a.triggered.connect(lambda checked=False, ax=axis, s=sign: self.set_gravity(ax,s))
-
-            menu.addSeparator()
-
-            # Reorient frame
-            orient_menu = menu.addMenu("Orient Frame")
-            closest = orient_menu.addAction("Closest Axis")
-            closest.triggered.connect(lambda: self.start_orient(body, None))
-            orient_menu.addSeparator()
-            for i in (1,2,3):
-                a = orient_menu.addAction(f"Axis {i}")
-                a.triggered.connect(lambda checked = False, i=i: self.start_orient(body, i))
-
-            # Create massless frame
-            menu.addSeparator()
-            add_frame = menu.addAction("Add massless frame here")
-            add_frame.triggered.connect(lambda: self.add_massless_frame(body,face))
-            menu.exec_(self.viewer.mapToGlobal(pos))
+        if body is None:
+            return
+        self.body_menu(body,face).exec_(self.viewer.mapToGlobal(pos))
 
     ## Text helper
     def set_bold(self, item, bold):
@@ -534,56 +495,7 @@ class MainWindow(QMainWindow):
             return
 
         ## Body Level Context Menu
-
-        # Rename trigger
-        rename = menu.addAction("Rename")
-        rename.triggered.connect(lambda: self.on_click_rename(item))
-
-        menu.addSeparator()
-
-        # Set Parent
-        set_parent = menu.addAction("Set Parent")
-        set_parent.triggered.connect(lambda: self.start_set_parent(body))
-
-        # Remove Parent
-        unparent = menu.addAction("Remove Parent")
-        unparent.triggered.connect(lambda: self.unparent(body))
-
-        menu.addSeparator()
-
-        # Motion link from face
-        link_menu = menu.addMenu("Set Motion Link from Face")
-        for kind in ("revolute","prismatic"):
-            a = link_menu.addAction(kind.capitalize())
-            a.triggered.connect(lambda checked=False, k = kind: self.start_link_pick(body,k))
-
-        # Orient from face
-        orient_menu = menu.addMenu("Orient Frame")
-        closest = orient_menu.addAction("Closest Axis")
-        closest.triggered.connect(lambda: self.start_orient(body, None))
-        orient_menu.addSeparator()
-        for i in (1,2,3):
-            a = orient_menu.addAction(f"Axis {i}")
-            a.triggered.connect(lambda checked=False, i=i: self.start_orient(body, i))
-
-        menu.addSeparator()
-
-        # Hide
-        hide = menu.addAction("Hide Body")
-        hide.triggered.connect(lambda: self.hide_body(body))
-
-        # Show
-        show = menu.addAction("Show Body")
-        show.triggered.connect(lambda: self.show_body(body))
-
-        menu.addSeparator()
-        
-        # Delete
-        delete_item = menu.addAction("Delete")
-        delete_item.triggered.connect(lambda: self.delete_body(body))
-
-        # Show context menu
-        menu.exec_(self.tree.viewport().mapToGlobal(pos))
+        self.body_menu(body).exec_(self.tree.viewport().mapToGlobal(pos))
 
     def on_item_changed(self, item, column):
         if item.data(0, Qt.UserRole + 1) != "body":
@@ -598,7 +510,7 @@ class MainWindow(QMainWindow):
 
     def start_set_parent(self, body):
         self.pending_child = body
-        self.log(f"Select new parent for {body.name}")
+        self.log(f"Select new parent for {body.name}, in the tree or in the 3D view")
 
     def set_parent(self, body, new_parent):
         if body is self.scene.ground_body:
@@ -765,6 +677,14 @@ class MainWindow(QMainWindow):
                 body, kind = self.pending_link
                 self.pending_link = None
                 self.set_joint(body,face,kind)
+                return
+
+            if self.pending_child is not None:
+                new_parent = self.find_body(face)
+                child = self.pending_child
+                self.pending_child = None
+                if new_parent is not None:
+                    self.set_parent(child, new_parent)
                 return
 
             surf = BRepAdaptor_Surface(face)
@@ -1243,6 +1163,58 @@ class MainWindow(QMainWindow):
         if self.scene.display is None or self.tabs.currentIndex() != 0 or not self.isActiveWindow():
             return None
         return self.scene.display.View
+
+    ## Common body menu for the tree and 3D view
+    def body_menu(self, body, face = None):
+        if face is not None and not self.at_zero_pose():
+            face = None
+
+        menu = QMenu(self)
+        menu.addAction("Rename").triggered.connect(lambda: self.on_click_rename(body.item))
+        menu.addSeparator()
+        menu.addAction("Set Parent").triggered.connect(lambda: self.start_set_parent(body))
+        menu.addAction("Remove Parent").triggered.connect(lambda: self.unparent(body))
+        menu.addSeparator()
+
+        link_menu = menu.addMenu("Set Motion Link")
+        for kind in ("revolute","prismatic"):
+            a = link_menu.addAction(kind.capitalize())
+            if face is not None:
+                a.triggered.connect(lambda checked = False, k = kind: self.set_joint(body,face,k))
+            else:
+                a.triggered.connect(lambda checked = False, k = kind: self.start_link_pick(body,face,k)) 
+
+        orient_menu = menu.addMenu("Orient Frame")
+        orient_menu.addAction("Closest Axis").triggered.connect(lambda: self.start_orient(body,None))
+        orient_menu.addSeparator()
+        for i in (1,2,3):
+            orient_menu.addAction(f"Axis {i}").triggered.connect(lambda checked=False,i=i: self.start_orient(body,i))
+
+        frame = menu.addAction("Add Massless Frame Here" if face is not None else "Add Massless Frame (right-click a face)")
+        frame.setEnabled(face is not None)
+        frame.triggered.connect(lambda: self.add_massless_frame(body,face))
+        menu.addSeparator()
+
+        menu.addAction("Set as Ground").triggered.connect(lambda: self.make_ground(body))
+        if body is self.scene.ground_body:
+            gravity_menu = menu.addMenu("Gravity Direction")
+            for sign in (1,-1):
+                for axis in (1,2,3):
+                    name = f"e{axis}" if sign >0 else f"-e{axis}"
+                    gravity_menu.addAction(name).triggered.connect(
+                        lambda checked=False, ax = axis, s=sign: self.set_gravity(ax,s))
+        menu.addSeparator()
+
+        menu.addAction("Hide Body").triggered.connect(lambda: self.hide_body(body))
+        menu.addAction("Show Body").triggered.connect(lambda: self.show_body(body))
+
+        menu.addSeparator()
+        menu.addAction("Delete").triggered.connect(lambda: self.delete_body(body))
+        return menu
+
+    def at_zero_pose(self):
+        return all(b.joint is None or b.joint.value == 0 for b in self.scene.bodies)
+
 
 # Prevent crashed and handle errors in the log window
 def handle_error(exc_type, exc, tb):
