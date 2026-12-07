@@ -57,9 +57,9 @@ class Recorder:
         self.t.append(t)
         self.samples.append([(s.q.copy(), s.qd.copy(), s.forces(s.q, s.qd, t)) for s in systems])
 
-    def series(self,system, what):
+    def series(self,system, what, start=0):
         column = {"q":0, "qd":1, "tau":2}[what]
-        return np.array(self.t), np.array([sample[system][column] for sample in self.samples])
+        return np.array(self.t[start:]), np.array([sample[system][column] for sample in self.samples[start:]])
 
     def index_at(self,time):
         return max(0, min(len(self.t) -1, int(time / self.interval + 1e-9)))

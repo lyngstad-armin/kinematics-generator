@@ -2,7 +2,6 @@ import sys, os, time
 import numpy as np
 from OCC.Display.backend import load_backend
 load_backend("pyqt5")
-from OCC.Display.qtDisplay import qtViewer3d
 
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -15,6 +14,7 @@ from widgets import make_view_toolbar, Viewer
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),"MFM"))
 from sim_engine import engine_from_scene
 from MFM.forces import JointDamping
+from plot import CornerPanel, ShortPlot
 
 class SimWindow(QMainWindow):
     def __init__(self):
@@ -57,6 +57,14 @@ class SimWindow(QMainWindow):
         ribbon.setMaximumHeight(80)
 
         self.viewer= Viewer(self)
+
+        self.plot_panel = CornerPanel(self.viewer)
+        self.plot_panel.setFixedSize(340,360)
+        plot_layout = QVBoxLayout(self.plot_panel)
+        plot_layout.setContentsMargins(0,0,0,0)
+        self.short_plots = [ShortPlot(), ShortPlot()]
+        for p in self.short_plots:
+            plot_layout.addWidget(p)
 
         self.start_button = QPushButton("Start")
         self.start_button.clicked.connect(self.start_simulation)
@@ -153,6 +161,11 @@ class SimWindow(QMainWindow):
                 return
             M0 = self.system.sim.mass_matrix(self.system.q)
             self.system.elements.append(JointDamping(np.diag(M0) / self.prefs.get("simulation/damping_tau_s")))
+            
+            # Default plot signals
+            self.short_plots[0].show_signal(0,"q",0)
+            self.short_plots[1].show_signal(0,"qd",0)
+
             self.start_q = self.system.q.copy()
             self.log("Simulation started")
         self.last_wall = time.perf_counter()
@@ -184,6 +197,10 @@ class SimWindow(QMainWindow):
             return
         self.scene.q_to_pose(self.system.order, self.system.dyn.chain.coord_frame, self.system.q)
 
+        # Update plot signals
+        for p in self.short_plots:
+            p.update_from(self.engine.recorder)
+        
         # Achieved time scale
         wall_mark, t_mark = self.rate_mark
         if now - wall_mark > 0.5:

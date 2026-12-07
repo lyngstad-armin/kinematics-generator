@@ -127,3 +127,11 @@ def test_engine_from_scene_passes_model_errors_on():
             raise ValueError("Set a ground body first")
     with pytest.raises(ValueError):
         engine_from_scene(NoGround([]))
+
+def test_series_from_as_start_sample():
+    engine = Engine(dt=1e-3)
+    engine.systems.append(ChainSystem(pendulum_dyn(), gravity=(2,-1), q0=[0.3]))
+    engine.advance(1.0)
+    t_all,q_all = engine.recorder.series(0,"q")
+    t, q = engine.recorder.series(0,"q", start=90)
+    assert len(t) == 10 and np.allclose(t, t_all[90:]) and np.allclose(q,q_all[90:])
