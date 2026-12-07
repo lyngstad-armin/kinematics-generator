@@ -1,5 +1,7 @@
 import numpy as np
 from MFM.simulate import Simulator
+from MFM.loader import chain_from_dict
+from MFM.dynamics import Dynamics
 
 class ChainSystem:
     def __init__(self, dyn, gravity, q0, qd0=None):
@@ -61,3 +63,15 @@ class Recorder:
 
     def index_at(self,time):
         return max(0, min(len(self.t) -1, int(time / self.interval + 1e-9)))
+
+def engine_from_scene(scene, dt=1e-3):
+    data, order = scene.kinematics_dict()
+    chain, gravity = chain_from_dict(data)
+    dyn = Dynamics(chain)
+    q0 = scene.pose_to_q(order, chain.coord_frame)
+    system = ChainSystem(dyn, gravity, q0)
+    system.dyn = dyn
+    system.order = order
+    engine = Engine(dt)
+    engine.systems.append(system)
+    return engine, system

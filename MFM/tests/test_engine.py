@@ -5,6 +5,12 @@ from MFM.chain import Frame, Chain
 from MFM.dynamics import Dynamics
 from MFM.simulate import Simulator
 from sim_engine import Engine, ChainSystem
+import json, os
+import pytest
+from MFM.loader import chain_from_dict
+from sim_engine import engine_from_scene
+
+SCARA = os.path.join(os.path.dirname(__file__), "data", "SCARA.json")
 
 def pendulum_dyn(m=1.0, l=0.5, Izz=0.02):
     f = Frame(name="pendulum", parent=None, E0=make_E(se.eye(3), se.Matrix([l, 0, 0])),
@@ -70,7 +76,6 @@ def test_recording_matches_the_simulation():
     t, q_rec = engine.recorder.series(0, "q")
     assert abs(t[i] - 0.5) < 1e-9 and np.allclose(q_rec[i], q)
 
-
 def test_index_at_picks_the_sample_before():
     engine = Engine(dt=1e-3)
     engine.systems.append(ChainSystem(pendulum_dyn(), gravity=(2, -1), q0=[0.3]))
@@ -78,3 +83,47 @@ def test_index_at_picks_the_sample_before():
     assert engine.recorder.index_at(0.237) == 23
     assert engine.recorder.index_at(-1.0) == 0
     assert engine.recorder.index_at(99.0) == 99
+
+class FakeScene:
+    def __init__(self, q_on_screen):
+        with open(SCARA) as f:
+            self.data = json.load(f)
+        self.q_on_screen = q_on_screen
+
+    def kinematics_dict(self):
+        return self.data, [None] * len(self.data["frames"])
+
+    def pose_to_q(self, order, coord_frame):
+        return self.q_on_screen
+
+def scara_coordinates():
+    with open(SCARA) as f:
+        chain, _ = chain_from_dict(json.load(f))
+    return len(chain.q)
+
+def test_engine_from_scene_starts_from_the_pose_on_screen():
+    q_screen = [0.01 * (i + 1) for i in range(scara_coordinates())]
+    engine, system = engine_from_scene(FakeScene(q_screen))
+    assert np.allclose(system.q, q_screen) and np.allclose(system.qd, 0)
+    assert engine.systems == [system]
+
+def test_engine_from_scene_runs_like_a_hand_built_simulator():
+    n = scara_coordinates()
+    engine, system = engine_from_scene(FakeScene([0.0] * n))
+    engine.advance(0.2)
+
+    with open(SCARA) as f:
+        chain, gravity = chain_from_dict(json.load(f))
+    sim = Simulator(Dynamics(chain), gravity)
+    q, qd = np.zeros(n), np.zeros(n)
+    for _ in range(200):
+        q, qd = sim.step(q, qd, 1e-3)
+        q, qd = sim.apply_limits(q, qd)
+    assert np.allclose(system.q, q) and np.allclose(system.qd, qd)
+
+def test_engine_from_scene_passes_model_errors_on():
+    class NoGround(FakeScene):
+        def kinematics_dict(self):
+            raise ValueError("Set a ground body first")
+    with pytest.raises(ValueError):
+        engine_from_scene(NoGround([]))
