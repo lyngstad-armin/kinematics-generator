@@ -39,6 +39,29 @@ def motor_packet(speeds):
 
 # From Pico
 
+def _put(out,value):
+    value = min(max(value + VALUE_OFFSET, 0), (1 << 21) -1)
+    out += bytes([0x80 | (value >> 14) & 0x7F, 0x80 | (value >> 7) & 0x7F, 0x80 | value & 0x7F])
+
+def _with_checksum(out):
+    out.append(0x80 | sum(out) & 0x7F)
+    return bytes(out)
+
+def encode_frame(counts, session, status):
+    out = bytearray([FRAME_ID])
+    for value in list(counts) + [session]:
+        _put(out,value)
+    out.append(0x80 | (status & 0x7F))
+    return _with_checksum(out)
+
+def encode_diag(stat,agc,errors,found):
+    out = bytearray([DIAG_ID])
+    for leg in range(6):
+        out += bytes([0x80 | stat[leg] & 0x7F, 0x80 | (agc[leg] >> 7) & 0x7F,
+                      0x80 | agc[leg] & 0x7F, 0x80 | min(errors[leg], 127)])
+    out += bytes([0x80 | found & 0x7F, 0x80 | (found >> 7) & 0x01])
+    return _with_checksum(out)
+
 def version_in(reply):
     start = reply.find(bytes([ON_REPLY]))
     if start < 0:
