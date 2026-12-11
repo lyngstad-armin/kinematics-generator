@@ -11,7 +11,7 @@ class LinkError(RuntimeError):
 
 def open_serial(port):
     import serial
-    return serial.Serial
+    return serial.Serial(port, BAUD, timeout=0)
 
 class Link:
     def __init__(self,port,threaded = True):
@@ -38,7 +38,7 @@ class Link:
         self.reader.other.clear()
         self.send(packet(ON))
         version = None
-        deadline = time.perf_counter + timeout
+        deadline = time.perf_counter() + timeout
         while version is None and time.perf_counter() < deadline:
             self._wait(None, 0.01)
             version = version_in(bytes(self.reader.other))
@@ -47,7 +47,9 @@ class Link:
             if version is None:
                 raise LinkError("No answer from controller")
             raise LinkError(F"The firmware speaks protocol {version}, this app needs {PROTOCOL_VERSION}: copy stewart/firmware to the controller")
-
+    def off(self):
+        self.send(packet(OFF))
+        
     def motor(self,speeds):
         self.send(motor_packet(speeds))
         self.send(packet(READ))
@@ -71,7 +73,7 @@ class Link:
         start = other.find(bytes([FIRMWARE_ERROR]))
         if start < 0:
             return None
-        return other[start + 1:].split(b"\n"[0].decode(errors="replace"))
+        return other[start + 1:].split(b"\n")[0].decode(errors="replace")
 
     def close(self):
         try:
@@ -80,11 +82,11 @@ class Link:
             pass
         self.stopping.set()
         if self.thread is not None:
-            self.thread.joint(timeout = 0.5)
+            self.thread.join(timeout = 0.5)
         self.port.close()
 
     def poll(self):
-        waiting = self.port_in_waiting
+        waiting = self.port.in_waiting
         if not waiting:
             return False
         for message in self.reader.feed(self.port.read(waiting)):
@@ -97,7 +99,7 @@ class Link:
                 self.new_diag.set()
         return True
 
-    def _read_forever_(self):
+    def _read_forever(self):
         while not self.stopping.is_set():
             try:
                 got = self.poll()
