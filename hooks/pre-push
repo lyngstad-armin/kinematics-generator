@@ -1,0 +1,5 @@
+#!/bin/sh
+echo "Running pyflakes..."
+python -m pyflakes . || { echo "pyflakes found problems, push stopped"; exit 1; }
+echo "Running test..."
+python -m pytest -q || { echo "Tests failed, push stopped"; exit 1; }
