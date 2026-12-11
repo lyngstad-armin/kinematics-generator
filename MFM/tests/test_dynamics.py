@@ -3,9 +3,9 @@ import random
 import symengine as se
 from test_lie import assert_close, random_E
 from test_chain import random_chain, random_inertia
-from MFM.lie import *
+from MFM.lie import make_E, mat_diff
 from MFM.chain import Frame, Chain
-from MFM.dynamics import *
+from MFM.dynamics import Dynamics, angular_velocities
 
 
 ## ---------------- Helpers ----------------

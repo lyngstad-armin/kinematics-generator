@@ -1,7 +1,7 @@
 import random
 import time
 from stewart.protocol import (ON, OFF, MOTOR, READ, DIAG, PACKET_LEN, ON_REPLY, OFF_REPLY,
-                              PROTOCOL_VERSION, SPEED_MAX, SPEED_MIN, encode_frame, encode_diag)
+                              PROTOCOL_VERSION, SPEED_MIN, encode_frame, encode_diag)
 
 COUNTS = 4096
 COMMAND_TIMEOUT = 0.25

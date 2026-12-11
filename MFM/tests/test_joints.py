@@ -1,8 +1,8 @@
 import random
 import symengine as se
 from test_lie import assert_close, random_E
-from MFM.lie import *
-from MFM.joints import *
+from MFM.lie import rot, inv_E, vee, mat_diff
+from MFM.joints import revolute_E, prismatic_E, psi_revolute, psi_prismatic
 
 ALL_AXES = [(i, sign) for i in (1,2,3) for sign in (1,-1)]
 q = se.Symbol("q")
