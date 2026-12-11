@@ -1,7 +1,6 @@
 ## 3D
 from OCC.Display.backend import load_backend
 load_backend("pyqt5")
-from OCC.Display.qtDisplay import qtViewer3d
 import sys
 import sympy, os, json, traceback, math
 import numpy as np
@@ -42,14 +41,12 @@ from MFM.simulate import Simulator
 from PyQt5.QtWidgets import QDialog
 
 ## Toolbar imports
-from PyQt5.QtWidgets import QToolBar, QToolButton, QGroupBox, QAction
 from spacemouse_nav import SpaceMouseNav
 
-from model import Body, Joint, dot, aligned_axis
+from model import Body, Joint, aligned_axis
 from preferences import Preferences, PreferencesDialog
 from step_io import write_kin
 from widgets import make_view_toolbar, Viewer
-
 from scene import Scene
 
 class MainWindow(QMainWindow):
@@ -290,7 +287,7 @@ class MainWindow(QMainWindow):
             self.show_html_latex(r"\text{Select a moving body in the tree}")
             return
         k = self.matrix_bodies.index(body)
-        chain, n = self.dyn.chain, len(self.dyn.q)
+        chain = self.dyn.chain
 
         if name == "E (relative)":
             m = chain.E_rel[k]
@@ -718,7 +715,6 @@ class MainWindow(QMainWindow):
         if label == "Motion Link":
             if body.joint is None:
                 return "Not set"
-            d = body.joint.axis.Direction()
             return f"{body.joint.kind.capitalize()} {self.direction_text(body)}"
         if label in ("Limit min", "Limit max"):
             j = body.joint
@@ -1025,7 +1021,7 @@ class MainWindow(QMainWindow):
         if self.dyn is None:
             return
         if self.matrix_gravity is None:
-            self.log(f"Warning: no gravity, nothing will move")
+            self.log("Warning: no gravity, nothing will move")
         self.sim = Simulator(self.dyn, self.matrix_gravity)
 
         # Start from pose on screen
