@@ -25,6 +25,7 @@ CMD_TIMEOUT_MS = 250
 
 CMD_ON, CMD_OFF, CMD_MOTOR, CMD_READ, CMD_DIAG = 0x10, 0x11, 0x12, 0x14, 0x15
 PACKET_LEN = 19            # cmd (1) + 6 x 3 parameter bytes (top bit set)
+PROTOCOL_VERSION = 2        # sent in ON reply; PC refuses a version it doesn't recognize
 
 
 #Create Objects and Dict
@@ -47,7 +48,7 @@ def stop_all():
 
 def any_active():
     for i in range(6):
-        if dm.get(i).motor_active:
+        if dm.get(i).active:
             return True
     return False
 
@@ -136,6 +137,7 @@ def handle(cmd, param):
         curr_val(1)
         stop_all()
         write(bytes([1]))
+        write(bytes([1, PROTOCOL_VERSION]))
 
     #Command OFF
     elif cmd == CMD_OFF:
@@ -151,15 +153,15 @@ def handle(cmd, param):
             b1 = param[3*i + 1]
             b2 = param[3*i + 2]
             payload = ((b0 & 0x7F) << 14) | ((b1 & 0x7F) << 7) | (b2 & 0x7F)
-            on = (payload >> 15) & 0x1
-            direction = (payload >> 14) & 0x1
-            speed = payload & 0x3FFF
+            on = (payload >> 20) & 0x1
+            direction = (payload >> 19) & 0x1
+            speed = payload & 0x7FFFF
             motor = dm.get(i)
             if on == 1 and speed > 0:
                 # DIR set before the PWM starts
                 motor.drive(speed, direction)
             else:
-                if motor.motor_active == True:
+                if motor.active == True:
                     motor.stop()
 
     #Command READ: reply with one encoder frame
