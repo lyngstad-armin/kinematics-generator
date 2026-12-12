@@ -3,6 +3,7 @@ from stewart.controller import Controller
 from stewart.geometry import Geometry, STEPS_PER_MM
 from stewart.link import Link
 from stewart.pico_sim import PicoSim
+from stewart.encoders import Calibration, LegEncoders
 
 
 class Clock:
@@ -55,3 +56,59 @@ def test_the_estimate_stops_when_the_firmware_does():
     controller.update_estimate()
     pico.advance()
     assert np.allclose(controller.estimate, pico_mm(pico))
+
+def encoders_for(pico, link):
+    mm_per_rev = 400 / STEPS_PER_MM
+    calibration = Calibration(sign=pico.direction, mm_per_rev=[mm_per_rev] * 6, home_raw=[0] * 6)
+    encoders = LegEncoders(calibration, home_legs=np.zeros(6))
+    frame = link.read_frame()
+    encoders.set_home(frame.counts, frame.session)
+    return encoders
+
+
+def run_measured(controller, pico, clock, encoders, target, seconds):
+    link = controller.link
+    for _ in range(round(seconds / controller.dt)):
+        controller.drive_to(target)
+        link.poll()
+        controller.measured(encoders.legs(link.latest[0].counts), taken_at=clock.t)
+        clock.t += controller.dt
+    controller.update_estimate()
+    pico.advance()
+
+
+def test_a_slipping_leg_gets_there_with_the_encoders():
+    controller, pico, clock = setup()
+    encoders = encoders_for(pico, controller.link)
+    pico.slip[2] = 0.05
+    target = np.array([10.0, 10.0, 10.0, -10.0, 0.0, 5.0])
+    run_measured(controller, pico, clock, encoders, target, 2.0)
+    assert np.allclose(pico_mm(pico), target, atol=0.03)
+
+
+def test_a_slipping_leg_falls_short_without_them():
+    controller, pico, clock = setup()
+    pico.slip[2] = 0.05
+    run(controller, pico, clock, [10.0] * 6, 2.0)
+    assert pico_mm(pico)[2] < 9.6
+
+
+def test_a_correct_measurement_changes_nothing():
+    controller, pico, clock = setup()
+    controller.drive_to([20.0] * 6)
+    clock.t += 0.005
+    before = controller.estimate_at(clock.t)
+    error = controller.measured(before, taken_at=clock.t)
+    assert np.allclose(error, 0)
+    assert np.allclose(controller.estimate_at(clock.t), before)
+
+
+def test_an_old_measurement_is_compared_with_the_old_estimate():
+    controller, pico, clock = setup()
+    for _ in range(4):
+        controller.drive_to([20.0] * 6)
+        clock.t += controller.dt
+    controller.update_estimate()
+    back_then = clock.t - 2.5 * controller.dt
+    error = controller.measured(controller.estimate_at(back_then), taken_at=back_then)
+    assert np.allclose(error, 0)
