@@ -22,6 +22,9 @@ def rotation(r1, r2, r3):
     return Rx @ Ry @ Rz
 
 class Geometry:
+    n_actuators = 6
+    steps_per_unit = STEPS_PER_MM
+
     def __init__(self,base=BASE, top=TOP, height=HEIGHT):
         self.top = joint_ring(**top)
         self.base = np.roll(joint_ring(**base), -1, axis=0)
@@ -32,6 +35,9 @@ class Geometry:
         centre = np.array([pose[0], pose[1], pose[2] + self.height])
         return self.top @ R.T + centre
 
+    def actuators(self,pose):
+        return self.legs(pose)
+    
     def legs(self, pose):
         return np.linalg.norm(self.top_joints(pose) - self.base, axis=1)
 
