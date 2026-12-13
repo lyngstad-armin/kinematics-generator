@@ -4,7 +4,7 @@ SETTLE = 0.5
 
 def smooth(fraction):
     s = min(max(fraction ,0.0), 1.0)
-    return s**3 (10-15 * s + 6 * s**2)
+    return s**3 * (10-15 * s + 6 * s**2)
 
 def move_duration(geometry, start, end, speed, accel):
     distance = np.max(np.abs(geometry.actuators(end) - geometry.actuators(start)))
