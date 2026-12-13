@@ -9,3 +9,4 @@ launch.json
 settings.json
 katex/
 *.kin
+stewart/last_pose.json

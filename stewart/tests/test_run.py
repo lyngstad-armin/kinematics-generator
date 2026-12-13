@@ -5,7 +5,7 @@ from stewart.encoders import COUNTS, Calibration
 from stewart.geometry import Geometry, STEPS_PER_MM
 from stewart.link import Link
 from stewart.pico_sim import PicoSim
-from stewart.run import CsvLog, Runner, StartError, from_user, load_pose, save_pose
+from stewart.run import CsvLog, Runner, StartError, from_user, load_pose, save_pose, main
 from stewart.trajectory import MoveTo, SETTLE
 
 GEOMETRY = Geometry()
@@ -139,3 +139,9 @@ def test_a_saved_pose_loads_again(tmp_path):
 def test_poses_are_typed_in_degrees():
     pose = from_user([1, 2, 3, 90, 0, -45])
     assert np.allclose(pose, [1, 2, 3, np.pi / 2, 0, -np.pi / 4])
+
+def test_the_command_line_is_built_correctly(monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["run.py", "--help"])
+    with pytest.raises(SystemExit):
+        main()
+    assert "--start" in capsys.readouterr().out

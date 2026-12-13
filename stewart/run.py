@@ -132,7 +132,7 @@ def main():
                         help="move to this pose: x y z in mm, rx ry rz in degrees")
     parser.add_argument("--speed", type=float, default=10.0, help="largest leg speed, mm/s")
     parser.add_argument("--accel", type=float, default=50.0, help="largest leg acceleration, mm/s2")
-    parser.add_argument("--start", type=float, metavar=POSE_NAMES, help="roughly where the platform is right now, if not where it was left")
+    parser.add_argument("--start", nargs = 6, type=float, metavar=POSE_NAMES, help="roughly where the platform is right now, if not where it was left")
     parser.add_argument("--log", help="write every tick to this CSV file")
     parser.add_argument("--calibration", default=CALIBRATION_FILE)
     args = parser.parse_args()
