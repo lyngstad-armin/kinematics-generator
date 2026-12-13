@@ -1,9 +1,20 @@
-import numpy as np
+import argparse
+import csv
+import json
+import os
 import time
-from stewart.controller import Controller
-from stewart.encoders import LegEncoders
+import numpy as np
+from stewart.controller import Controller, Fault
+from stewart.encoders import Calibration, EncoderFault, LegEncoders
+from stewart.geometry import Geometry
+from stewart.link import Link, LinkError, open_serial
+from stewart.trajectory import MoveTo, move_duration
 
 SAMPLE_DELAY = 0.002
+HERE = os.path.dirname(os.path.abspath(__file__))
+CALIBRATION_FILE = os.path.join(HERE, "encoder_cal.json")
+POSE_FILE = os.path.join(HERE, "last_pose.json")
+POSE_NAMES = ("x","y","z","rx","ry","rz")
 
 class StartError(RuntimeError):
     pass
@@ -18,6 +29,9 @@ class Runner:
         self.pose = np.zeros(6)
         self.frames_used = 0
         self.sleep = sleep
+        self.started = False
+        self.target_legs = None
+        self.measured_legs = None
 
     def start(self, pose):
         self.link.connect()
@@ -31,9 +45,13 @@ class Runner:
         self.controller.start(legs)
         self.pose, _ = self.geometry.pose(legs, guess=pose)
         self.frames_used = self.link.frames
+        self.target_legs = legs
+        self.measured_legs = legs
+        self.started = True
 
     def tick(self,pose):
-        self.controller.drive_to(self.geometry.actuators(pose))
+        self.target_legs = self.geometry.actuators(pose)
+        self.controller.drive_to(self.target_legs)
         self.pose = np.asarray(pose, dtype=float)
         if self.link.thread is None:
             self.link.poll()
@@ -43,9 +61,14 @@ class Runner:
         frame, arrived = self.link.latest
         frame = self.calibration.in_leg_order(frame)
         self.encoders.check(frame, arrived)
-        self.controller.measured(self.encoders.legs(frame.counts), taken_at= arrived - SAMPLE_DELAY)
+        self.measured_legs = self.encoders.legs(frame.counts)
+        self.controller.measured(self.measured_legs, taken_at= arrived - SAMPLE_DELAY)
 
-    def run(self,source):
+    def measured_pose(self):
+        pose, _ = self.geometry.pose(self.measured_legs, guess = self.pose)
+        return pose
+
+    def run(self,source, log = None):
         clock = self.link.clock
         began = clock()
         next_tick = began
@@ -54,6 +77,8 @@ class Runner:
             if pose is None:
                 break
             self.tick(pose)
+            if log is not None:
+                log.write(clock()-began, self)
             next_tick += self.controller.dt
             delay = next_tick - clock()
             if delay > 0:
@@ -61,3 +86,82 @@ class Runner:
             else:
                 next_tick = clock()
         self.controller.stop()
+
+
+class CsvLog:
+    def __init__(self,path, n_actuators=6):
+        self.file = open(path, "w", newline="")
+        self.writer = csv.writer(self.file)
+        columns = ["t"] + list(POSE_NAMES)
+        for what in ("target", "estimate", "measured", "rate"):
+            columns += [f"{what}{actuator +1}" for actuator in range(n_actuators)]
+        self.writer.writerow(columns)
+
+    def write(self, t, runner):
+        controller = runner.controller
+        row = [t, *runner.pose, *runner.target_legs, *controller.estimate,
+               *runner.measured_legs, *controller.rates]
+        self.writer.writerow([f"{value:.6g}" for value in row])
+
+    def close(self):
+        self.file.close()
+
+def load_pose(path):
+    if not os.path.exists(path):
+        return np.zeros(6)
+    with open(path) as f:
+        return np.array(json.load(f), dtype=float)
+
+def save_pose(path, pose):
+    with open(path, "w") as f:
+        json.dump([float(value) for value in pose], f)
+
+def from_user(values):
+    pose = np.array(values, dtype=float)
+    pose[3:] = np.radians(pose[3:])
+    return pose
+
+def to_user(pose):
+    return (f"x {pose[0]:.2f} y {pose[1]:.2f} z {pose[2]:.2f} mm "
+            f"rx {np.degrees(pose[3]):.2f} ry {np.degrees(pose[4]):.2f} rz {np.degrees(pose[5]):.2f} deg")
+
+def main():
+    parser = argparse.ArgumentParser(description="Run the Stewart Platform")
+    parser.add_argument("port", help="serial port, e.g. COM6")
+    parser.add_argument("--to", nargs=6, type=float, metavar=POSE_NAMES,
+                        help="move to this pose: x y z in mm, rx ry rz in degrees")
+    parser.add_argument("--speed", type=float, default=10.0, help="largest leg speed, mm/s")
+    parser.add_argument("--accel", type=float, default=50.0, help="largest leg acceleration, mm/s2")
+    parser.add_argument("--start", type=float, metavar=POSE_NAMES, help="roughly where the platform is right now, if not where it was left")
+    parser.add_argument("--log", help="write every tick to this CSV file")
+    parser.add_argument("--calibration", default=CALIBRATION_FILE)
+    args = parser.parse_args()
+
+    geometry = Geometry()
+    calibration = Calibration.load(args.calibration)
+    start_pose = from_user(args.start) if args.start else load_pose(POSE_FILE)
+    link = Link(open_serial(args.port))
+    runner = Runner(link, geometry, calibration)
+    log = CsvLog(args.log) if args.log else None
+    try:
+        runner.start(start_pose)
+        print("Platform at:", to_user(runner.pose))
+        if args.to:
+            end = from_user(args.to)
+            duration = move_duration(geometry, runner.pose, end, args.speed, args.accel)
+            print(f"Moving to: {to_user(end)} ({duration:.1f} s)")
+            runner.run(MoveTo(runner.pose, end, duration), log)
+    except (StartError, Fault, EncoderFault, LinkError) as error:
+        print("Stopped:", error)
+    except KeyboardInterrupt:
+        print("Stopped by Ctrl+C")
+    finally:
+        link.close()
+        if log is not None:
+            log.close()
+        if runner.started:
+            save_pose(POSE_FILE, runner.measured_pose())
+            print("Left at:", to_user(runner.measured_pose()))
+
+if __name__ == "__main__":
+    main()

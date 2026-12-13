@@ -1,11 +1,12 @@
 import numpy as np
 import pytest
+import csv
 from stewart.encoders import COUNTS, Calibration
 from stewart.geometry import Geometry, STEPS_PER_MM
 from stewart.link import Link
 from stewart.pico_sim import PicoSim
-from stewart.run import Runner, StartError
-from stewart.trajectory import MoveTo
+from stewart.run import CsvLog, Runner, StartError, from_user, load_pose, save_pose
+from stewart.trajectory import MoveTo, SETTLE
 
 GEOMETRY = Geometry()
 HOME = GEOMETRY.actuators(np.zeros(6))
@@ -102,3 +103,39 @@ def test_run_moves_the_platform_and_ticks_at_the_rate():
     assert np.allclose(legs_of(pico), GEOMETRY.actuators(target), atol=0.02)
     assert np.allclose(np.diff(asked_at), runner.controller.dt)
     assert not np.any(runner.controller.rates)
+
+def test_the_log_has_a_row_per_tick(tmp_path):
+    runner, pico, clock = platform()
+    runner.start(np.zeros(6))
+    log = CsvLog(tmp_path / "run.csv")
+    runner.run(MoveTo(np.zeros(6), [0, 0, 5.0, 0, 0, 0], duration=1.0), log)
+    log.close()
+    with open(tmp_path / "run.csv") as f:
+        rows = list(csv.reader(f))
+    assert rows[0][:7] == ["t", "x", "y", "z", "rx", "ry", "rz"]
+    assert len(rows[0]) == 7 + 4 * 6
+    assert len(rows) - 1 == pytest.approx((1.0 + SETTLE) / runner.controller.dt, abs=2)
+    last = [float(value) for value in rows[-1]]
+    assert last[3] == pytest.approx(5.0)                                    # z
+    assert np.allclose(last[7:13], GEOMETRY.actuators([0, 0, 5.0, 0, 0, 0]), atol=1e-4)   # target legs
+    assert np.allclose(last[19:25], last[7:13], atol=0.03)                  # measured legs
+
+
+def test_the_measured_pose_is_where_the_platform_is():
+    runner, pico, clock = platform()
+    runner.start(np.zeros(6))
+    target = np.array([3.0, 2.0, 6.0, 0.01, -0.02, 0.03])
+    runner.run(MoveTo(np.zeros(6), target, duration=1.0))
+    assert np.allclose(runner.measured_pose(), target, atol=0.01)
+
+
+def test_a_saved_pose_loads_again(tmp_path):
+    pose = np.array([1.0, 2.0, 3.0, 0.1, 0.2, 0.3])
+    save_pose(tmp_path / "pose.json", pose)
+    assert np.allclose(load_pose(tmp_path / "pose.json"), pose)
+    assert np.allclose(load_pose(tmp_path / "missing.json"), np.zeros(6))
+
+
+def test_poses_are_typed_in_degrees():
+    pose = from_user([1, 2, 3, 90, 0, -45])
+    assert np.allclose(pose, [1, 2, 3, np.pi / 2, 0, -np.pi / 4])
