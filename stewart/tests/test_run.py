@@ -6,7 +6,7 @@ from stewart.geometry import Geometry, STEPS_PER_MM
 from stewart.link import Link
 from stewart.pico_sim import PicoSim
 from stewart.run import CsvLog, Runner, StartError, from_user, load_pose, save_pose, main, read_poses, LimitError, check_move
-from stewart.trajectory import MoveTo, SETTLE
+from stewart.trajectory import MoveTo, SETTLE, Circle
 
 GEOMETRY = Geometry()
 HOME = GEOMETRY.actuators(np.zeros(6))
@@ -177,3 +177,17 @@ def test_a_move_that_would_leave_the_stroke_is_refused_before_it_starts():
 def test_tilting_at_home_is_out_of_reach():
     with pytest.raises(LimitError, match="shortest"):
         check_move(GEOMETRY, MoveTo(np.zeros(6), [0, 0, 0, 0.05, 0, 0], duration=2.0))
+
+def test_a_circle_fits_at_working_height_but_not_at_home():
+    check_move(GEOMETRY, Circle([0, 0, 25.0, 0, 0, 0], radius=20.0, speed=10.0, accel=50.0, laps=2))
+    with pytest.raises(LimitError, match="shortest"):
+        check_move(GEOMETRY, Circle(np.zeros(6), radius=20.0, speed=10.0, accel=50.0))
+
+
+def test_run_goes_round_a_circle(tmp_path):
+    runner, pico, clock = platform(np.array([0, 0, 25.0, 0, 0, 0]))
+    runner.start(np.array([0, 0, 25.0, 0, 0, 0]))
+    circle = Circle(runner.pose, radius=15.0, speed=10.0, accel=50.0)
+    runner.run(circle)
+    pico.advance()
+    assert np.allclose(runner.measured_pose(), circle(circle.duration), atol=0.01)

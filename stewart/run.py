@@ -8,7 +8,7 @@ from stewart.controller import Controller, Fault
 from stewart.encoders import Calibration, EncoderFault, LegEncoders
 from stewart.geometry import Geometry
 from stewart.link import Link, LinkError, open_serial
-from stewart.trajectory import MoveTo, move_duration, SETTLE
+from stewart.trajectory import MoveTo, move_duration, SETTLE, Circle
 
 SAMPLE_DELAY = 0.002
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -158,6 +158,9 @@ def main():
     parser.add_argument("--start", nargs = 6, type=float, metavar=POSE_NAMES, help="roughly where the platform is right now, if not where it was left")
     parser.add_argument("--log", help="write every tick to this CSV file")
     parser.add_argument("--hold", type=float, default = 0.0, help="then stay still for this many seconds, still logging")
+    parser.add_argument("--circle", type=float, metavar="RADIUS", help="go round a circle of this radius (mm) about where the platform is;"
+                        "--speed and --accel then apply along the circle")
+    parser.add_argument("--laps", type=float, default=1.0, help="times round the circle")
     parser.add_argument("--calibration", default=CALIBRATION_FILE)
     args = parser.parse_args()
 
@@ -170,7 +173,13 @@ def main():
     try:
         runner.start(start_pose)
         print("Platform at:", to_user(runner.pose))
-        if args.to or args.hold:
+        if args.circle:
+            move = Circle(runner.pose, args.circle, args.speed, args.accel, args.laps)
+            print(f"Circle: radius {args.circle:.1f} mm, {args.laps:g} laps at {move.speed:.1f} mm/s"
+                  f"({move.duration:.1f} s)")
+            check_move(geometry, move)
+            runner.run(move, log)
+        elif args.to or args.hold:
             end = from_user(args.to) if args.to else runner.pose
             duration = move_duration(geometry, runner.pose, end, args.speed, args.accel)
             hold = max(SETTLE, args.hold)
