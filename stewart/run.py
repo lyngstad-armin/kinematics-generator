@@ -112,6 +112,13 @@ def load_pose(path):
     with open(path) as f:
         return np.array(json.load(f), dtype=float)
 
+def read_poses(path):
+    with open(path, newline="") as f:
+        rows = list(csv.DictReader(f))
+    times = np.array([float(row["t"]) for row in rows])
+    poses = np.array([[float(row[name]) for name in POSE_NAMES] for row in rows])
+    return times, poses
+
 def save_pose(path, pose):
     with open(path, "w") as f:
         json.dump([float(value) for value in pose], f)

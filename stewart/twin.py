@@ -98,3 +98,8 @@ def build_twin(sphere_centres, geometry, turn_deg, tolerance = 10.0):
             roles[bodies[pick]] = (kind, leg)
             joints[kind][leg] = points[pick]
     return Twin(joints["housing"], joints["rod"], frame), roles
+
+def transform_of(drawn, role):
+    if role[0] in ("base", "top"):
+        return drawn[role[0]]
+    return drawn[role[0] + "s"][role[1]]

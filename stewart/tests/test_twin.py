@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 from stewart.geometry import Geometry, rotation
-from stewart.twin import Twin, apply, cad_frame, rigid, smallest_rotation, build_twin
+from stewart.twin import Twin, apply, cad_frame, rigid, smallest_rotation, build_twin, transform_of
 
 # Joint centres in the CAD (Inventor, y up), from the ball sockets in ExportAssembly.stp.
 # Housing k holds base joint k, rod k holds top joint k, in the CAD's own instance order.
@@ -115,3 +115,11 @@ def test_bodies_without_spheres_are_left_alone():
 def test_a_cad_that_does_not_match_the_geometry_is_refused():
     with pytest.raises(ValueError, match="near leg"):
         build_twin(CAD_SPHERES, Geometry(), turn_deg=0.0)
+
+def test_every_body_gets_its_own_transform():
+    twin, roles = build_twin(CAD_SPHERES, Geometry(), turn_deg=30.0)
+    drawn = twin.transforms(np.array([3.0, 0, 10.0, 0, 0.05, 0]))
+    assert transform_of(drawn, ("base",)) is drawn["base"]
+    assert transform_of(drawn, ("top",)) is drawn["top"]
+    assert transform_of(drawn, ("housing", 2)) is drawn["housings"][2]
+    assert transform_of(drawn, ("rod", 5)) is drawn["rods"][5]

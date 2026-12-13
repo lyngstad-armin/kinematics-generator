@@ -5,7 +5,7 @@ from stewart.encoders import COUNTS, Calibration
 from stewart.geometry import Geometry, STEPS_PER_MM
 from stewart.link import Link
 from stewart.pico_sim import PicoSim
-from stewart.run import CsvLog, Runner, StartError, from_user, load_pose, save_pose, main
+from stewart.run import CsvLog, Runner, StartError, from_user, load_pose, save_pose, main, read_poses
 from stewart.trajectory import MoveTo, SETTLE
 
 GEOMETRY = Geometry()
@@ -145,3 +145,15 @@ def test_the_command_line_is_built_correctly(monkeypatch, capsys):
     with pytest.raises(SystemExit):
         main()
     assert "--start" in capsys.readouterr().out
+
+def test_a_log_reads_back_as_poses(tmp_path):
+    runner, pico, clock = platform()
+    runner.start(np.zeros(6))
+    log = CsvLog(tmp_path / "run.csv")
+    target = [2.0, -1.0, 5.0, 0.01, 0.0, -0.02]
+    runner.run(MoveTo(np.zeros(6), target, duration=1.0), log)
+    log.close()
+    times, poses = read_poses(tmp_path / "run.csv")
+    assert len(times) == len(poses) and np.all(np.diff(times) > 0)
+    assert np.allclose(poses[0], 0, atol=1e-3)
+    assert np.allclose(poses[-1], target, atol=1e-5)
