@@ -11,13 +11,14 @@ def move_duration(geometry, start, end, speed, accel):
     return max(1.875 * distance / speed, np.sqrt(5.774 * distance / accel))
 
 class MoveTo:
-    def __init__(self, start, end, duration):
+    def __init__(self, start, end, duration, hold = SETTLE):
         self.start = np.asarray(start, dtype=float)
         self.end = np.asarray(end, dtype=float)
         self.duration = duration
+        self.hold = hold
 
     def __call__(self, t):
-        if t > self.duration + SETTLE:
+        if t > self.duration + self.hold:
             return None
         if self.duration <= 0:
             return self.end

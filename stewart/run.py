@@ -8,7 +8,7 @@ from stewart.controller import Controller, Fault
 from stewart.encoders import Calibration, EncoderFault, LegEncoders
 from stewart.geometry import Geometry
 from stewart.link import Link, LinkError, open_serial
-from stewart.trajectory import MoveTo, move_duration
+from stewart.trajectory import MoveTo, move_duration, SETTLE
 
 SAMPLE_DELAY = 0.002
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -157,6 +157,7 @@ def main():
     parser.add_argument("--accel", type=float, default=50.0, help="largest leg acceleration, mm/s2")
     parser.add_argument("--start", nargs = 6, type=float, metavar=POSE_NAMES, help="roughly where the platform is right now, if not where it was left")
     parser.add_argument("--log", help="write every tick to this CSV file")
+    parser.add_argument("--hold", type=float, default = 0.0, help="then stay still for this many seconds, still logging")
     parser.add_argument("--calibration", default=CALIBRATION_FILE)
     args = parser.parse_args()
 
@@ -169,11 +170,12 @@ def main():
     try:
         runner.start(start_pose)
         print("Platform at:", to_user(runner.pose))
-        if args.to:
-            end = from_user(args.to)
+        if args.to or args.hold:
+            end = from_user(args.to) if args.to else runner.pose
             duration = move_duration(geometry, runner.pose, end, args.speed, args.accel)
-            print(f"Moving to: {to_user(end)} ({duration:.1f} s)")
-            move = MoveTo(runner.pose, end, duration)
+            hold = max(SETTLE, args.hold)
+            print(f"Moving to: {to_user(end)} ({duration:.1f} s), then holding {hold:.1f} s")
+            move = MoveTo(runner.pose, end, duration, hold=hold)
             check_move(geometry,move)
             runner.run(move, log)
     except (StartError, Fault, EncoderFault, LinkError, LimitError) as error:

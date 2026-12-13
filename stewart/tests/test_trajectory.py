@@ -35,3 +35,9 @@ def test_the_duration_keeps_the_legs_within_the_limits():
     leg_accel = np.diff(leg_speed, axis=0) / dt
     assert np.abs(leg_speed).max() <= speed * 1.05
     assert np.abs(leg_accel).max() <= accel * 1.05
+
+def test_a_move_can_hold_its_end_for_longer():
+    end = np.array([0, 0, 10.0, 0, 0, 0])
+    move = MoveTo(np.zeros(6), end, duration=2.0, hold=5.0)
+    assert np.allclose(move(6.9), end)
+    assert move(7.01) is None
