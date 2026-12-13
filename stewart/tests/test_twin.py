@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 from stewart.geometry import Geometry, rotation
-from stewart.twin import Twin, apply, cad_frame, rigid, smallest_rotation, build_twin, transform_of
+from stewart.twin import Twin, apply, cad_frame, rigid, smallest_rotation, build_twin, transform_of, leg_states
 
 # Joint centres in the CAD (Inventor, y up), from the ball sockets in ExportAssembly.stp.
 # Housing k holds base joint k, rod k holds top joint k, in the CAD's own instance order.
@@ -123,3 +123,16 @@ def test_every_body_gets_its_own_transform():
     assert transform_of(drawn, ("top",)) is drawn["top"]
     assert transform_of(drawn, ("housing", 2)) is drawn["housings"][2]
     assert transform_of(drawn, ("rod", 5)) is drawn["rods"][5]
+
+def test_legs_are_ok_at_home():
+    assert leg_states(Geometry(), np.zeros(6)) == ["ok"] * 6
+
+
+def test_a_leg_near_full_extension_is_a_warning():
+    assert leg_states(Geometry(), [0, 0, 63.0, 0, 0, 0]) == ["near"] * 6
+
+
+def test_a_leg_past_its_stroke_is_marked_at_either_end():
+    assert leg_states(Geometry(), [0, 0, 70.0, 0, 0, 0]) == ["past"] * 6
+    states = leg_states(Geometry(), [0, 0, 0, 0.05, 0, 0])     # tilting at home
+    assert states.count("past") == 2 and "near" not in states

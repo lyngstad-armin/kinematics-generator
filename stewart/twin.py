@@ -1,6 +1,8 @@
 import numpy as np
 from stewart.geometry import rotation
 
+NEAR_TOP = 3.0
+
 def rigid(R=np.eye(3), p = np.zeros(3)):
     "4x4 Transform"
     transform = np.eye(4)
@@ -103,3 +105,9 @@ def transform_of(drawn, role):
     if role[0] in ("base", "top"):
         return drawn[role[0]]
     return drawn[role[0] + "s"][role[1]]
+
+def leg_states(geometry, pose, near_top=NEAR_TOP):
+    legs = geometry.actuators(pose)
+    past = geometry.beyond_limits(legs) != 0
+    near = legs > geometry.limits[1] - near_top
+    return ["past" if past[leg] else "near" if near[leg] else "ok" for leg in range(len(legs))]

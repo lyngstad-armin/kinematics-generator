@@ -13,15 +13,17 @@ from step_io import sphere_centres
 from widgets import Viewer
 from stewart.geometry import Geometry
 from stewart.run import read_poses
-from stewart.twin import build_twin, transform_of
+from stewart.twin import build_twin, transform_of, leg_states
 
 TURN_DEG = 30
 FRAME_MS = 33
 HOLD = 1.0
-LEG_ONE_COLOUR = (0.85, 0.2, 0.2)
+LEG_ONE_COLOUR = (0.5, 0.94, 0.9)
+STATE_COLOURS = {"near": (0.95, 0.6, 0.1),
+                 "past": (0.85, 0.2, 0.2)}
 
 def demo(t):
-    return np.array([6 * np.sin(0.6 * t), 6 * np.sin(0.45 * t), 22 + 8 * np.sin(0.3 * t),
+    return np.array([6 * np.sin(0.6 * t), 6 * np.sin(0.45 * t), 40 + 25 * np.sin(0.3 * t),
                      np.radians(3) * np.sin(0.5 * t), np.radians(3) * np.sin(0.7 * t),
                      np.radians(4) * np.sin(0.35 * t)])
 
@@ -43,11 +45,13 @@ class TwinWindow(QMainWindow):
         self.scene.display = self.viewer._display
         self.scene.load_step(self.step_path)
         spheres = [sphere_centres(body.shape) for body in self.scene.bodies]
-        self.twin, self.roles = build_twin(spheres, Geometry(), TURN_DEG)
-        red = Quantity_Color(*LEG_ONE_COLOUR, Quantity_TOC_RGB)
+        self.geometry = Geometry()
+        self.twin, self.roles = build_twin(spheres, self.geometry, TURN_DEG)
+        self.leg_bodies = [[] for _ in range(len(self.twin.base_joints))]
         for index, role in self.roles.items():
-            if role[0] in ("housing", "rod") and role[1] == 0:
-                self.scene.display.Context.SetColor(self.scene.bodies[index].ais, red, False)
+            if role[0] in ("housing","rod"):
+                self.leg_bodies[role[1]].append(self.scene.bodies[index])
+        self.shown_states = [None] * len(self.leg_bodies)
         self.show_pose(np.zeros(6))
         self.scene.display.View_Iso()
         self.scene.display.FitAll()
@@ -58,6 +62,10 @@ class TwinWindow(QMainWindow):
         drawn = self.twin.transforms(pose)
         for index, role in self.roles.items():
             self.scene.set_world_trsf(self.scene.bodies[index], matrix_to_trsf(transform_of(drawn, role)))
+        for leg, state in enumerate(leg_states(self.geometry, pose)):
+            if state != self.shown_states[leg]:
+                self.colour_leg(leg, state)
+                self.shown_states[leg] = state
         self.scene.display.Context.UpdateCurrentViewer()
 
     def pose_at(self, t):
@@ -69,6 +77,17 @@ class TwinWindow(QMainWindow):
 
     def tick(self):
         self.show_pose(self.pose_at(time.perf_counter() - self.began))
+
+    def colour_leg(self, leg, state):
+        for body in self.leg_bodies[leg]:
+            if state in STATE_COLOURS:
+                colour = STATE_COLOURS[state]
+            elif leg == 0:
+                colour = LEG_ONE_COLOUR
+            else:
+                self.scene.style_body(body)
+                continue
+            self.scene.display.Context.SetColor(body.ais, Quantity_Color(*colour, Quantity_TOC_RGB), False)
 
 
 if __name__ == "__main__":
