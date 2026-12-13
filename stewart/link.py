@@ -14,8 +14,9 @@ def open_serial(port):
     return serial.Serial(port, BAUD, timeout=0)
 
 class Link:
-    def __init__(self,port,threaded = True):
+    def __init__(self,port,threaded = True, clock=time.perf_counter):
         self.port = port
+        self.clock = clock
         self.reader = FrameReader()
         self.write_lock = threading.Lock()
         self.latest = None
@@ -91,7 +92,7 @@ class Link:
             return False
         for message in self.reader.feed(self.port.read(waiting)):
             if isinstance(message,Frame):
-                self.latest = (message, time.perf_counter())
+                self.latest = (message, self.clock)
                 self.frames += 1
                 self.new_frame.set()
             elif isinstance(message, Diag):
