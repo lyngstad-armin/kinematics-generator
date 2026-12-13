@@ -40,6 +40,6 @@ class Runner:
         self.frames_used = self.link.frames
         frame, arrived = self.link.latest
         frame = self.calibration.in_leg_order(frame)
-        self.encoder.check(frame, arrived)
+        self.encoders.check(frame, arrived)
         self.controller.measured(self.encoders.legs(frame.counts), taken_at= arrived - SAMPLE_DELAY)
         

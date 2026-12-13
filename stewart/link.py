@@ -92,7 +92,7 @@ class Link:
             return False
         for message in self.reader.feed(self.port.read(waiting)):
             if isinstance(message,Frame):
-                self.latest = (message, self.clock)
+                self.latest = (message, self.clock())
                 self.frames += 1
                 self.new_frame.set()
             elif isinstance(message, Diag):
