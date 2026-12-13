@@ -4,6 +4,11 @@ from OCC.Core.TDocStd import TDocStd_Document
 from OCC.Core.XCAFDoc import XCAFDoc_DocumentTool
 from OCC.Core.TDF import TDF_LabelSequence, TDF_Label
 from OCC.Core.IFSelect import IFSelect_RetDone
+from OCC.Core.TopExp import TopExp_Explorer
+from OCC.Core.TopAbs import TopAbs_FACE
+from OCC.Core.TopoDS import topods
+from OCC.Core.GeomAbs import GeomAbs_Sphere
+from OCC.Core.BRepAdaptor import BRepAdaptor_Surface
 import json, zipfile
 
 def write_kin(path, step_bytes, project):
@@ -48,3 +53,15 @@ def read_step_bodies(path):
             name = ref.GetLabelName()
         bodies.append((name, shape_tool.GetShape(comp)))
     return bodies
+
+# Centre of spherical face
+def sphere_centres(shape):
+    centres = []
+    explorer = TopExp_Explorer(shape, TopAbs_FACE)
+    while explorer.More():
+        surface = BRepAdaptor_Surface(topods.Face(explorer.Current()))
+        if surface.GetType() == GeomAbs_Sphere:
+            centre = surface.Sphere().Location()
+            centres.append([centre.X(),centre.Y(),centre.Z()])
+        explorer.Next()
+    return centres

@@ -59,4 +59,42 @@ class Twin:
             housings.append(housing @ self.frame)
             rods.append(slide @ housing @ self.frame)
         return {"base": self.frame, "top": top @ self.frame, "housings": housings, "rods": rods}
-    
+
+def distinct(points, decimals = 2):
+    points = np.asarray(points, dtype=float)
+    _, first = np.unique(np.round(points, decimals), axis = 0 , return_index = True)
+    return points[np.sort(first)]
+
+def nearest(points,target):
+    distances = np.linalg.norm(points - target, axis=1)
+    return int(np.argmin(distances)), float(distances.min())
+
+def build_twin(sphere_centres, geometry, turn_deg, tolerance = 10.0):
+    upright = cad_frame(turn_deg, base_height =0.0)
+    centres = [np.array([apply(upright,p) for p in distinct(points)]) if len(points) else np.zeros((0,3)) for points in sphere_centres]
+    plates = [body for body, points in enumerate(centres) if len(points) >= 3]
+    legs = [body for body, points in enumerate(centres) if len(points) == 1]
+    if len(plates) != 2:
+        raise ValueError(f"Expected 2 bodies with the six balls, found {len(plates)}")
+    base, top = sorted(plates, key=lambda body: centres[body][:, 2].mean())
+    base_height = centres[base][:, 2].mean()
+    frame = cad_frame(turn_deg, base_height)
+    lift = np.array([0.0,0.0,base_height])
+
+    roles = {base: ("base",), top : ("top",)}
+    joints = {}
+    expected = {"housing": geometry.base, "rod": geometry.top_joints(np.zeros(6))}
+    for kind, plate in (("housing", base), ("rod", top)):
+        height = centres[plate][:, 2].mean()
+        bodies = [body for body in legs if abs(centres[body][0, 2] - height) < tolerance]
+        points = np.array([centres[body][0] - lift for body in bodies])
+        joints[kind] = np.zeros((len(expected[kind]), 3))
+        for leg, target in enumerate(expected[kind]):
+            if len(points) == 0:
+                raise ValueError(f"No {kind} found for leg {leg+1}")
+            pick, distance = nearest(points,target)
+            if distance > tolerance:
+                raise ValueError(f"No {kind} near leg {leg+1}: the closest is {distance:.1f} mm away")
+            roles[bodies[pick]] = (kind, leg)
+            joints[kind][leg] = points[pick]
+    return Twin(joints["housing"], joints["rod"], frame), roles

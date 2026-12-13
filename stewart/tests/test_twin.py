@@ -1,6 +1,7 @@
 import numpy as np
+import pytest
 from stewart.geometry import Geometry, rotation
-from stewart.twin import Twin, apply, cad_frame, rigid, smallest_rotation
+from stewart.twin import Twin, apply, cad_frame, rigid, smallest_rotation, build_twin
 
 # Joint centres in the CAD (Inventor, y up), from the ball sockets in ExportAssembly.stp.
 # Housing k holds base joint k, rod k holds top joint k, in the CAD's own instance order.
@@ -83,3 +84,34 @@ def test_the_rod_slides_out_along_the_leg():
 def test_rigid_moves_points():
     transform = rigid(rotation(0, 0, np.pi / 2), [1.0, 2.0, 3.0])
     assert np.allclose(apply(transform, np.array([1.0, 0, 0])), [1.0, 3.0, 3.0])
+
+# Every sphere of every body in ExportAssembly.stp, in the CAD's body order:
+# base, top, then rod 1, housing 1, rod 2, housing 2 and so on.
+def leg_spheres(centre):
+    return [centre, centre]                  # a rod end has two spheres around one centre
+
+
+CAD_SPHERES = ([CAD_BASE_JOINTS, CAD_TOP_JOINTS]
+               + [spheres for instance in range(6)
+                  for spheres in (leg_spheres(CAD_TOP_JOINTS[instance]), leg_spheres(CAD_BASE_JOINTS[instance]))])
+
+
+def test_the_bodies_are_found_from_their_spheres():
+    twin, roles = build_twin(CAD_SPHERES, Geometry(), turn_deg=30.0)
+    assert roles[0] == ("base",) and roles[1] == ("top",)
+    for instance, leg in enumerate(LEG_OF_INSTANCE):
+        assert roles[2 + 2 * instance] == ("rod", leg)
+        assert roles[3 + 2 * instance] == ("housing", leg)
+    assert np.allclose(twin.frame, FRAME)
+    assert np.allclose(twin.base_joints, in_leg_order(CAD_BASE_JOINTS))
+    assert np.allclose(twin.top_joints, in_leg_order(CAD_TOP_JOINTS))
+
+
+def test_bodies_without_spheres_are_left_alone():
+    twin, roles = build_twin(CAD_SPHERES + [[]], Geometry(), turn_deg=30.0)
+    assert 14 not in roles
+
+
+def test_a_cad_that_does_not_match_the_geometry_is_refused():
+    with pytest.raises(ValueError, match="near leg"):
+        build_twin(CAD_SPHERES, Geometry(), turn_deg=0.0)
