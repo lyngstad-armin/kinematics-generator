@@ -19,12 +19,27 @@ POSE_NAMES = ("x","y","z","rx","ry","rz")
 class StartError(RuntimeError):
     pass
 
+class LimitError(RuntimeError):
+    pass
+
+def check_pose(geometry, pose):
+    excess = geometry.beyond_limits(geometry.actuators(pose))
+    worst = int(np.argmax(np.abs(excess)))
+    if excess[worst] != 0:
+        side = "longest" if excess[worst] > 0 else "shortest"
+        raise LimitError(f"Leg {worst + 1} should be {abs(excess[worst]):.1f} mm past its {side} length")
+
+def check_move(geometry,move, samples=200):
+    for t in np.linspace(0, move.duration, samples):
+        check_pose(geometry, move(t))
+
+
 class Runner:
     def __init__(self, link, geometry, calibration, controller = None, sleep= time.sleep):
         self.link = link
         self.geometry = geometry
         self.calibration = calibration
-        self.controller = controller or Controller(link,geometry, clock=link.clock)
+        self.controller = controller or Controller(link,geometry, limits=geometry.limits, clock=link.clock)
         self.encoders = LegEncoders(calibration, geometry.actuators(np.zeros(6)))
         self.pose = np.zeros(6)
         self.frames_used = 0
@@ -50,6 +65,7 @@ class Runner:
         self.started = True
 
     def tick(self,pose):
+        check_pose(self.geometry, pose)
         self.target_legs = self.geometry.actuators(pose)
         self.controller.drive_to(self.target_legs)
         self.pose = np.asarray(pose, dtype=float)
@@ -157,8 +173,10 @@ def main():
             end = from_user(args.to)
             duration = move_duration(geometry, runner.pose, end, args.speed, args.accel)
             print(f"Moving to: {to_user(end)} ({duration:.1f} s)")
-            runner.run(MoveTo(runner.pose, end, duration), log)
-    except (StartError, Fault, EncoderFault, LinkError) as error:
+            move = MoveTo(runner.pose, end, duration)
+            check_move(geometry,move)
+            runner.run(move, log)
+    except (StartError, Fault, EncoderFault, LinkError, LimitError) as error:
         print("Stopped:", error)
     except KeyboardInterrupt:
         print("Stopped by Ctrl+C")

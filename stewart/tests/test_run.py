@@ -5,7 +5,7 @@ from stewart.encoders import COUNTS, Calibration
 from stewart.geometry import Geometry, STEPS_PER_MM
 from stewart.link import Link
 from stewart.pico_sim import PicoSim
-from stewart.run import CsvLog, Runner, StartError, from_user, load_pose, save_pose, main, read_poses
+from stewart.run import CsvLog, Runner, StartError, from_user, load_pose, save_pose, main, read_poses, LimitError, check_move
 from stewart.trajectory import MoveTo, SETTLE
 
 GEOMETRY = Geometry()
@@ -68,7 +68,7 @@ def test_start_refuses_a_platform_that_is_somewhere_else():
 def test_ticks_move_the_platform_to_a_pose():
     runner, pico, clock = platform()
     runner.start(np.zeros(6))
-    target = np.array([10.0, 0.0, 5.0, 0.0, 0.05, 0.0])
+    target = np.array([10.0, 0.0, 15.0, 0.0, 0.05, 0.0])
     for _ in range(160):
         runner.tick(target)
         clock.t += runner.controller.dt
@@ -157,3 +157,23 @@ def test_a_log_reads_back_as_poses(tmp_path):
     assert len(times) == len(poses) and np.all(np.diff(times) > 0)
     assert np.allclose(poses[0], 0, atol=1e-3)
     assert np.allclose(poses[-1], target, atol=1e-5)
+
+def test_a_pose_out_of_reach_is_refused_before_anything_moves():
+    runner, pico, clock = platform()
+    runner.start(np.zeros(6))
+    with pytest.raises(LimitError, match="longest"):
+        runner.tick(np.array([0, 0, 80.0, 0, 0, 0]))
+    assert not np.any(runner.controller.rates)
+    assert np.allclose(pico.steps, 0)
+
+
+def test_a_move_that_would_leave_the_stroke_is_refused_before_it_starts():
+    move = MoveTo(np.zeros(6), [0, 0, 80.0, 0, 0, 0], duration=5.0)
+    with pytest.raises(LimitError, match="longest"):
+        check_move(GEOMETRY, move)
+    check_move(GEOMETRY, MoveTo(np.zeros(6), [0, 0, 30.0, 0, 0, 0], duration=5.0))
+
+
+def test_tilting_at_home_is_out_of_reach():
+    with pytest.raises(LimitError, match="shortest"):
+        check_move(GEOMETRY, MoveTo(np.zeros(6), [0, 0, 0, 0.05, 0, 0], duration=2.0))

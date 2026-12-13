@@ -21,9 +21,9 @@ HOLD = 1.0
 LEG_ONE_COLOUR = (0.85, 0.2, 0.2)
 
 def demo(t):
-    return np.array([10 * np.sin(0.6 * t), 10 * np.sin(0.45 * t), 12 + 8 * np.sin(0.3 * t),
-                     np.radians(4) * np.sin(0.5 * t), np.radians(4) * np.sin(0.7 * t),
-                     np.radians(6) * np.sin(0.35 * t)])
+    return np.array([6 * np.sin(0.6 * t), 6 * np.sin(0.45 * t), 22 + 8 * np.sin(0.3 * t),
+                     np.radians(3) * np.sin(0.5 * t), np.radians(3) * np.sin(0.7 * t),
+                     np.radians(4) * np.sin(0.35 * t)])
 
 class TwinWindow(QMainWindow):
     def __init__(self, step_path, log_path = None):

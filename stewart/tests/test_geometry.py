@@ -27,3 +27,11 @@ def test_forward_kinematics_undoes_inverse_kinematics():
         pose = np.concatenate([rng.uniform(-30, 30, 3), rng.uniform(-0.3, 0.3, 3)])
         found, residual = g.pose(g.legs(pose))
         assert residual < 1e-6 and np.allclose(found, pose, atol=1e-6)
+
+def test_the_stroke_starts_at_home():
+    geometry = Geometry()
+    home = geometry.legs(np.zeros(6))
+    assert np.allclose(geometry.beyond_limits(home), 0)
+    assert np.allclose(geometry.beyond_limits(home + 60.5), 0.5)
+    assert np.allclose(geometry.beyond_limits(home - 1.5), -0.5)
+    assert np.allclose(geometry.beyond_limits(home + 30), 0)

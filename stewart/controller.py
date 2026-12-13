@@ -22,12 +22,13 @@ class Fault(RuntimeError):
     pass
 
 class Controller:
-    def __init__(self, link, mechanism, dt=1/80, max_rate=2**14 -1, max_accel=20000, clock=time.perf_counter):
+    def __init__(self, link, mechanism, dt=1/80, max_rate=2**14 -1, max_accel=20000, limits=None, clock=time.perf_counter):
         self.link = link
         self.steps_per_unit = mechanism.steps_per_unit
         self.dt = dt
         self.max_rate = max_rate
         self.max_accel = max_accel
+        self.limits = limits
         self.clock = clock
         self.estimate = np.zeros(mechanism.n_actuators)
         self.rates = np.zeros(mechanism.n_actuators)
@@ -90,6 +91,8 @@ class Controller:
         if self.last_measured is not None and self.sent_at - self.last_measured > STALE_TIME:
             raise Fault(f"No measurements for {self.sent_at - self.last_measured:.1f} s")
         target = np.asarray(target, dtype=float)
+        if self.limits is not None:
+            target = np.clip(target, *self.limits)
         previous = self.target if self.target is not None else target
         follow = (target - previous) / self.dt * self.steps_per_unit
         error = (previous - self.estimate) * self.steps_per_unit

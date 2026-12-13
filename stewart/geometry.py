@@ -4,6 +4,8 @@ BASE = dict(radius = 161.5, fleet_deg = 36.06 / 2, offset_deg = -30.0)
 TOP = dict(radius = 108, fleet_deg = 32.3/2, offset_deg = 30.0)
 HEIGHT = 166.9
 STEPS_PER_MM = 96
+STROKE = 60.0
+BELOW_HOME = 1.0
 
 def joint_ring(radius, fleet_deg, offset_deg):
     angles = []
@@ -29,6 +31,8 @@ class Geometry:
         self.top = joint_ring(**top)
         self.base = np.roll(joint_ring(**base), -1, axis=0)
         self.height = height
+        home = self.legs(np.zeros(6))
+        self.limits = (home - BELOW_HOME, home + STROKE)
 
     def top_joints(self,pose):
         R = rotation(*pose[3:6])
@@ -52,5 +56,11 @@ class Geometry:
             J = np.column_stack([(self.legs(x + np.eye(6)[k] * step[k]) - target - error)/step[k] for k in range(6)])
             x = x - np.linalg.solve(J,error)
         return x, float(np.max(np.abs(self.legs(x) - target)))
+
+    def beyond_limits(self, actuators):
+        low, high = self.limits
+        actuators = np.asarray(actuators, dtype=float)
+        return np.minimum(actuators - low, 0) + np.maximum(actuators - high, 0)
+        
 
     

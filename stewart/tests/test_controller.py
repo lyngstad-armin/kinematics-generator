@@ -173,3 +173,9 @@ def test_a_smooth_move_is_followed_without_lag():
     targets = np.outer(stroke, [1, -1, 0.5, 0, 1, 1])
     positions, _ = record(controller, pico, clock, targets)
     assert np.allclose(positions, targets, atol=0.02)
+
+def test_targets_are_clamped_to_the_limits():
+    controller, pico, clock = setup()
+    controller.limits = (np.full(6, -2.0), np.full(6, 5.0))
+    run(controller, pico, clock, [10.0, -10.0, 3.0, 0, 0, 0], 2.0)
+    assert np.allclose(pico_mm(pico), [5.0, -2.0, 3.0, 0, 0, 0], atol=0.02)
