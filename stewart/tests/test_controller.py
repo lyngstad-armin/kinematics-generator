@@ -1,5 +1,6 @@
 import numpy as np
-from stewart.controller import Controller
+import pytest
+from stewart.controller import Controller, Fault
 from stewart.geometry import Geometry, STEPS_PER_MM
 from stewart.link import Link
 from stewart.pico_sim import PicoSim
@@ -112,3 +113,29 @@ def test_an_old_measurement_is_compared_with_the_old_estimate():
     back_then = clock.t - 2.5 * controller.dt
     error = controller.measured(controller.estimate_at(back_then), taken_at=back_then)
     assert np.allclose(error, 0)
+
+def test_a_stuck_leg_is_a_fault():
+    controller, pico, clock = setup()
+    encoders = encoders_for(pico, controller.link)
+    pico.stall[2] = True
+    with pytest.raises(Fault, match="Actuator 3"):
+        run_measured(controller, pico, clock, encoders, [10.0] * 6, 2.0)
+
+
+def test_one_bad_measurement_is_not_a_fault():
+    controller, pico, clock = setup()
+    controller.drive_to(np.zeros(6))
+    controller.measured(np.full(6, 5.0), taken_at=clock.t)
+    for _ in range(10):
+        clock.t += controller.dt
+        controller.drive_to(np.zeros(6))
+        controller.measured(controller.estimate_at(clock.t), taken_at=clock.t)
+
+
+def test_measurements_that_stop_are_a_fault():
+    controller, pico, clock = setup()
+    controller.drive_to(np.zeros(6))
+    controller.measured(np.zeros(6), taken_at=clock.t)
+    clock.t += 0.6
+    with pytest.raises(Fault, match="No measurements"):
+        controller.drive_to(np.zeros(6))

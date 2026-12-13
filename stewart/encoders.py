@@ -4,6 +4,10 @@ from stewart.protocol import Frame
 
 COUNTS = 4096
 SNAP_LIMIT = 0.3
+FLAG_TIME = 0.5
+
+class EncoderFault(RuntimeError):
+    pass
 
 class Calibration:
     def __init__(self,sign,mm_per_rev,home_raw,enc_index=(0,1,2,3,4,5)):
@@ -39,6 +43,7 @@ class LegEncoders:
         self.home_legs = np.asarray(home_legs,float)
         self.offset = None
         self.session = None
+        self.flagged = {}
 
     def referenced(self, session):
         return self.offset is not None and session == self.session
@@ -65,4 +70,15 @@ class LegEncoders:
             self.offset = offset
             self.session = session
         return difference, ok
+
+    def check(self,frame,now):
+        if self.session is not None and frame.session != self.session:
+            raise EncoderFault("The controller rebooted during the run, so the turn counts are lost")
+        for leg in range(len(frame.counts)):
+            if frame.status >> leg & 1:
+                self.flagged.setdefault(leg,now)
+                if now - self.flagged[leg] > FLAG_TIME:
+                    raise EncoderFault(f"The encoder on leg {leg + 1} is unreliable (read errors, or the magnet)")
+            else:
+                self.flagged.pop(leg,None)
     

@@ -1,5 +1,6 @@
 import numpy as np
-from stewart.encoders import Calibration, LegEncoders, COUNTS
+import pytest
+from stewart.encoders import Calibration, LegEncoders, COUNTS, EncoderFault
 from stewart.geometry import Geometry, STEPS_PER_MM
 from stewart.pico_sim import PicoSim
 from stewart.protocol import Frame
@@ -84,3 +85,29 @@ def test_reads_the_old_apps_file(tmp_path):
     assert cal.enc_index == [0, 5, 4, 3, 1, 2] and cal.mm_per_rev[1] == 4.17158
     cal.save(path)
     assert Calibration.load(path).home_raw.tolist() == [566, 130, 2532, 1991, 2277, 1662]
+
+def referenced_encoders():
+    encoders = LegEncoders(Calibration([1] * 6, [4.0] * 6, [0] * 6), HOME)
+    encoders.set_home([0] * 6, session=7)
+    return encoders
+
+
+def test_a_reboot_is_a_fault():
+    encoders = referenced_encoders()
+    with pytest.raises(EncoderFault, match="rebooted"):
+        encoders.check(Frame([0] * 6, session=8, status=0), now=0.0)
+
+
+def test_a_short_encoder_glitch_is_not_a_fault():
+    encoders = referenced_encoders()
+    encoders.check(Frame([0] * 6, 7, status=0b100), now=0.0)
+    encoders.check(Frame([0] * 6, 7, status=0b100), now=0.4)
+    encoders.check(Frame([0] * 6, 7, status=0), now=0.5)
+    encoders.check(Frame([0] * 6, 7, status=0b100), now=0.8)
+
+
+def test_an_encoder_that_keeps_failing_is_a_fault():
+    encoders = referenced_encoders()
+    encoders.check(Frame([0] * 6, 7, status=0b100), now=0.0)
+    with pytest.raises(EncoderFault, match="leg 3"):
+        encoders.check(Frame([0] * 6, 7, status=0b100), now=0.6)
