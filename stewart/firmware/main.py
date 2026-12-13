@@ -136,7 +136,6 @@ def handle(cmd, param):
     if cmd == CMD_ON:
         curr_val(1)
         stop_all()
-        write(bytes([1]))
         write(bytes([1, PROTOCOL_VERSION]))
 
     #Command OFF
