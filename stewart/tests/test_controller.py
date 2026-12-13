@@ -179,3 +179,11 @@ def test_targets_are_clamped_to_the_limits():
     controller.limits = (np.full(6, -2.0), np.full(6, 5.0))
     run(controller, pico, clock, [10.0, -10.0, 3.0, 0, 0, 0], 2.0)
     assert np.allclose(pico_mm(pico), [5.0, -2.0, 3.0, 0, 0, 0], atol=0.02)
+
+def test_no_dithering_once_the_target_is_reached():
+    controller, pico, clock = setup()
+    target = [3.0, -2.0, 1.0, 0.5, 0.0, 7.0]
+    record(controller, pico, clock, [target] * 160)          # get there and settle
+    controller.estimate[2] += 0.003                          # what an encoder correction does: 0.3 of a step
+    _, rates = record(controller, pico, clock, [target] * 80)
+    assert not np.any(rates)

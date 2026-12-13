@@ -96,6 +96,7 @@ class Controller:
         previous = self.target if self.target is not None else target
         follow = (target - previous) / self.dt * self.steps_per_unit
         error = (previous - self.estimate) * self.steps_per_unit
+        error[np.abs(error) < 0.5] = 0
         slow_down = self.max_accel * self.dt
         ticks = np.sqrt(2 * np.abs(error) / (slow_down * self.dt) + 0.25) - 0.5
         limit = slow_down * ticks
