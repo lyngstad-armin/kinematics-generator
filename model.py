@@ -29,6 +29,14 @@ def aligned_axis( d, frame, tol=1e-6):
             return i, (1 if c > 0 else -1)
     return None
 
+# 4x4 Transform to an OCCT gp_trsf
+def matrix_to_trsf(m):
+    t = gp_Trsf()
+    t.SetValues(float(m[0][0]), float(m[0][1]), float(m[0][2]), float(m[0][3]),
+                float(m[1][0]), float(m[1][1]), float(m[1][2]), float(m[1][3]),
+                float(m[2][0]), float(m[2][1]), float(m[2][2]), float(m[2][3]))
+    return t
+
 class Body:
     def __init__(self,name):
         self.name = name

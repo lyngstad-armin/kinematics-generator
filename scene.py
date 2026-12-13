@@ -64,6 +64,16 @@ class Scene:
         if body.frame_ais is not None:
             ctx.SetLocation(body.frame_ais, TopLoc_Location(world))
 
+    ## Place body directly in the world
+    def set_world_trsf(self, body, world):
+        body.world_trsf = world
+        location = TopLoc_Location(world)
+        ctx = self.display.Context
+        if body.ais is not None:
+            ctx.SetLocation(body.ais, location)
+        if body.frame_ais is not None:
+            ctx.SetLocation(body.frame_ais, location)
+            
     ## Update body positions
     def update_positions(self):
         for body in self.bodies:
