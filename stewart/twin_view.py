@@ -4,6 +4,7 @@ import numpy as np
 from OCC.Display.backend import load_backend
 load_backend("pyqt5")
 from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_RGB
+from OCC.Core.Graphic3d import Graphic3d_Camera
 from PyQt5.QtCore import QTimer
 from PyQt5.QtWidgets import QApplication, QMainWindow
 from model import matrix_to_trsf
@@ -53,8 +54,9 @@ class TwinWindow(QMainWindow):
                 self.leg_bodies[role[1]].append(self.scene.bodies[index])
         self.shown_states = [None] * len(self.leg_bodies)
         self.show_pose(np.zeros(6))
-        self.scene.display.View_Iso()
+        self.scene.display.View_Top()
         self.scene.display.FitAll()
+        self.scene.display.View.Camera().SetProjectionType(Graphic3d_Camera.Projection_Orthographic)
         self.began = time.perf_counter()
         self.timer.start(FRAME_MS)
 
