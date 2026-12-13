@@ -139,3 +139,37 @@ def test_measurements_that_stop_are_a_fault():
     clock.t += 0.6
     with pytest.raises(Fault, match="No measurements"):
         controller.drive_to(np.zeros(6))
+
+def record(controller, pico, clock, targets):
+    positions, rates = [], []
+    for target in targets:
+        controller.drive_to(target)
+        clock.t += controller.dt
+        pico.advance()
+        positions.append(pico_mm(pico))
+        rates.append(controller.rates.copy())
+    return np.array(positions), np.array(rates)
+
+
+def test_a_far_target_is_reached_without_overshoot():
+    controller, pico, clock = setup()
+    positions, rates = record(controller, pico, clock, [[40.0, -40.0, 3.0, 0.2, 0.0, 100.0]] * 200)
+    assert np.allclose(positions[-1], [40.0, -40.0, 3.0, 0.2, 0.0, 100.0], atol=0.01)
+    assert np.all(positions.max(axis=0) <= [40.01, 0.0, 3.01, 0.21, 0.0, 100.01])
+    assert np.all(positions.min(axis=0) >= [0.0, -40.01, 0.0, 0.0, 0.0, 0.0])
+
+
+def test_the_speed_never_changes_faster_than_max_accel():
+    controller, pico, clock = setup()
+    _, rates = record(controller, pico, clock, [[40.0, -40.0, 3.0, 0.2, 0.0, 100.0]] * 200)
+    jumps = np.abs(np.diff(np.vstack([np.zeros(6), rates]), axis=0))
+    assert jumps.max() <= controller.max_accel * controller.dt + 1
+
+
+def test_a_smooth_move_is_followed_without_lag():
+    controller, pico, clock = setup()
+    times = np.arange(160) * controller.dt
+    stroke = 10.0 * (1 - np.cos(np.pi * times))          # 0 to 20 mm and back, starting at rest
+    targets = np.outer(stroke, [1, -1, 0.5, 0, 1, 1])
+    positions, _ = record(controller, pico, clock, targets)
+    assert np.allclose(positions, targets, atol=0.02)

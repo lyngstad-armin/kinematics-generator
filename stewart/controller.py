@@ -22,15 +22,17 @@ class Fault(RuntimeError):
     pass
 
 class Controller:
-    def __init__(self, link, mechanism, dt=1/80, max_rate=2**14 -1, clock=time.perf_counter):
+    def __init__(self, link, mechanism, dt=1/80, max_rate=2**14 -1, max_accel=20000, clock=time.perf_counter):
         self.link = link
         self.steps_per_unit = mechanism.steps_per_unit
         self.dt = dt
         self.max_rate = max_rate
+        self.max_accel = max_accel
         self.clock = clock
         self.estimate = np.zeros(mechanism.n_actuators)
         self.rates = np.zeros(mechanism.n_actuators)
         self.sent_at = None
+        self.target = None
         self.history = deque(maxlen=HISTORY)
         self.last_measured = None
         self.bad_measurements = 0
@@ -39,6 +41,7 @@ class Controller:
         self.estimate = np.array(actuators, dtype=float)
         self.rates = np.zeros_like(self.estimate)
         self.sent_at = None
+        self.target = None
         self.history.clear()
         self.last_measured = None
         self.bad_measurements = 0
@@ -86,11 +89,20 @@ class Controller:
         self.update_estimate()
         if self.last_measured is not None and self.sent_at - self.last_measured > STALE_TIME:
             raise Fault(f"No measurements for {self.sent_at - self.last_measured:.1f} s")
-        wanted = (np.asarray(target, dtype=float) - self.estimate) / self.dt * self.steps_per_unit
-        rates = np.clip(np.round(wanted), -self.max_rate, self.max_rate)
+        target = np.asarray(target, dtype=float)
+        previous = self.target if self.target is not None else target
+        follow = (target - previous) / self.dt * self.steps_per_unit
+        error = (previous - self.estimate) * self.steps_per_unit
+        slow_down = self.max_accel * self.dt
+        ticks = np.sqrt(2 * np.abs(error) / (slow_down * self.dt) + 0.25) - 0.5
+        limit = slow_down * ticks
+        catch_up = np.clip(error / self.dt, -limit, limit)
+        wanted = np.clip(follow + catch_up, -self.max_rate, self.max_rate)
+        rates = np.round(np.clip(wanted, self.rates - slow_down, self.rates + slow_down))
         rates[np.abs(rates) < SPEED_MIN] = 0
         self.link.motor(rates)
         self.rates = rates
+        self.target = target
 
     def stop(self):
         self.update_estimate()
