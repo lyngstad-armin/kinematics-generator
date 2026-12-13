@@ -5,6 +5,7 @@ from stewart.geometry import Geometry, STEPS_PER_MM
 from stewart.link import Link
 from stewart.pico_sim import PicoSim
 from stewart.run import Runner, StartError
+from stewart.trajectory import MoveTo
 
 GEOMETRY = Geometry()
 HOME = GEOMETRY.actuators(np.zeros(6))
@@ -17,6 +18,9 @@ class Clock:
 
     def __call__(self):
         return self.t
+
+    def sleep(self,seconds):
+        self.t += seconds
 
 
 class ShuffledPico(PicoSim):
@@ -39,7 +43,7 @@ def platform(start_pose=np.zeros(6)):
     calibration = Calibration(sign=pico.direction, mm_per_rev=[400 / STEPS_PER_MM] * 6,
                               home_raw=home_raw, enc_index=ENCODER_ORDER)
     link = Link(pico, threaded=False, clock=clock)
-    return Runner(link, GEOMETRY, calibration), pico, clock
+    return Runner(link, GEOMETRY, calibration, sleep=clock.sleep), pico, clock
 
 
 def legs_of(pico):
@@ -81,3 +85,20 @@ def test_a_slipping_leg_is_corrected_through_the_encoders():
         clock.t += runner.controller.dt
     pico.advance()
     assert np.allclose(legs_of(pico), GEOMETRY.actuators(target), atol=0.03)
+
+def test_run_moves_the_platform_and_ticks_at_the_rate():
+    runner, pico, clock = platform()
+    runner.start(np.zeros(6))
+    target = np.array([10.0, -5.0, 8.0, 0.03, 0.0, -0.04])
+    move = MoveTo(np.zeros(6), target, duration=2.0)
+    asked_at = []
+
+    def source(t):
+        asked_at.append(clock.t)
+        return move(t)
+
+    runner.run(source)
+    pico.advance()
+    assert np.allclose(legs_of(pico), GEOMETRY.actuators(target), atol=0.02)
+    assert np.allclose(np.diff(asked_at), runner.controller.dt)
+    assert not np.any(runner.controller.rates)
